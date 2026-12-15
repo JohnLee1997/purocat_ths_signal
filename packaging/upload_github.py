@@ -118,7 +118,11 @@ def main():
         print("检查完了，没传（--check）。要传就去掉 --tag/--check 再跑一回。")
         return
     print("推送 %s …（第一次可能要你登录一次 GitHub）" % branch)
-    subprocess.run(["git", "push", "-u", "origin", branch], cwd=ROOT)
+    push = subprocess.run(["git", "push", "-u", "origin", branch], cwd=ROOT)
+    if push.returncode != 0:
+        raise SystemExit("push 没成功（上面是 git 的原话）。多半是网络到不了 github.com：这台机器的代理在"
+                         " 127.0.0.1:7897，git 已经配置成访问 github.com 时走它——看看代理软件开没开、端口对不对"
+                         "（git config --global --get http.https://github.com.proxy）。")
     print("推上去了：https://github.com/%s/%s" % (owner, name))
 
     # 3. Release（可选）
