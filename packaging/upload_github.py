@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """把仓库传上 GitHub，顺手发一个带安装包的 Release。用法：
 
-    python packaging/upload_github.py <你的仓库地址>            # 比如 https://github.com/你的名字/thsPrj.git
-    python packaging/upload_github.py <仓库地址> --tag v1.0     # 顺便打 tag、发 Release（见下）
-    python packaging/upload_github.py <仓库地址> --check        # 只检查，不真传
+    python packaging/upload_github.py                    # 不带参数就是传到 DEFAULT_REPO
+    python packaging/upload_github.py --tag v1.0         # 顺便打 tag、发 Release（见下）
+    python packaging/upload_github.py --check            # 只检查，不真传
+    python packaging/upload_github.py 别的仓库地址.git     # 偶尔传别的仓库才需要带地址
+
+上传哪些文件、怎么配令牌，详细说明见同目录的「发布到GitHub.md」。
 
 它做四件事：
 
@@ -31,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 INSTALLER = os.path.join(HERE, "KuroCat股票版-安装包.exe")
 PLACEHOLDER = ("thsPrj", "thsprj@local")      # git init 时用的占位身份
+DEFAULT_REPO = "https://github.com/JohnLee1997/purocat_ths_signal.git"
 
 
 def git(*args, **kw):
@@ -72,7 +76,8 @@ def api(token, path, payload=None, expect=200, raw=None, content_type="applicati
 
 def main():
     parser = argparse.ArgumentParser(description="把仓库传上 GitHub（详见文件开头的说明）")
-    parser.add_argument("repo", help="仓库地址，https://github.com/用户名/仓库名.git（或简写 用户名/仓库名）")
+    parser.add_argument("repo", nargs="?", default=DEFAULT_REPO,
+                        help="仓库地址，https://github.com/用户名/仓库名.git（或简写 用户名/仓库名）；不带就是 " + DEFAULT_REPO)
     parser.add_argument("--tag", help="发一个这个 tag 的 Release，并把安装包传成附件")
     parser.add_argument("--draft", action="store_true", help="Release 先存成草稿，检查过再在网页上发布")
     parser.add_argument("--notes", help="发布说明（不写就用默认的一份）")
