@@ -1,0 +1,5 @@
+KuroCat v5.2.2 + 股票页签
+源码: 56293a599b7116c734c5afd1eac82b2638b0c7f5 (https://github.com/qianyiai/KuroCat.git)
+大小: 7539712 字节
+SHA-256: 489bce93dcd5d5e81a041dd6a639f021fd5693df3e5badbfbd356331c3037134
+编译时间: 2026-12-11 16:48:48
