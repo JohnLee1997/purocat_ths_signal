@@ -138,6 +138,14 @@ packaging/      打 exe 和安装包的脚本（PyInstaller + NSIS）
 
 本项目代码以 [MIT](LICENSE) 协议发布。软件按“现状”提供，只做技术指标的计算和提醒，不构成投资建议。
 
+## ☕ 请作者喝杯奶茶
+
+purocat_ths_signal完全免费开源，如果你觉得有用可以用微信扫一扫，请作者喝杯奶茶 ☕ 谢谢支持！
+
+<p>
+  <img src="docs/images/likes.JPG" width="200" height="200" alt="微信赞赏码" />
+</p>
+
 **致谢**：
 
 - [KuroCat](https://github.com/qianyiai/KuroCat)（MIT 协议）—— 桌面小猫本体和它的设置菜单。
