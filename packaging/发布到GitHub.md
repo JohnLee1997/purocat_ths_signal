@@ -10,7 +10,7 @@
 
 ## 会传上去哪些文件
 
-`git push` 只传 **git 追踪的文件**（`git ls-files` 列出来的，现在共 70 个）。按目录分：
+`git push` 只传 **git 追踪的文件**（`git ls-files` 列出来的，现在共 71 个）。按目录分：
 
 | 目录 / 位置 | 内容 | 个数 |
 |---|---|---|
@@ -19,7 +19,7 @@
 | `formula_lang/` | 同花顺公式解释器（词法、语法、求值、函数表） | 5 |
 | `web/` | KuroCat 菜单「股票」页签用的页面（HTML 由 `webui.py` 出，`stocks.css`、`stocks.js` 在这） | 2 |
 | `kurocat_custom/` | 给 KuroCat 源码打的补丁、编译脚本、`README.md`，以及 **`dist/KuroCat.exe`（约 7.5 MB，编译好的补丁版小猫）** | 5 |
-| `packaging/` | 打 exe、打安装包、传 GitHub 的脚本和 NSIS 脚本、图标 | 5 |
+| `packaging/` | 打 exe、打安装包、传 GitHub 的脚本和 NSIS 脚本、图标，以及这份说明本身 | 6 |
 | `docs/` | `使用手册.md` + `images/` 里 5 张图（logo 和 README 的 4 张截图） | 6 |
 | `tests/` | 19 个测试文件（450 个用例，不联网、不碰 `data/`） | 19 |
 
