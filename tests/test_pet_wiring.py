@@ -41,13 +41,12 @@ class Speaker:
 class Pet:
     """记下让它做了什么。"""
 
-    def __init__(self, kind="kurocat", busy=False):
-        self.kind, self.calls = kind, []
-        if kind == "kurocat":
-            self.speaker = Speaker(busy)
-            self.ai_say = lambda lines, seconds: self.calls.append(("ai_say", list(lines), seconds))
-            self.thinking = lambda text: self.calls.append(("thinking", text))
-            self.forget_thinking = lambda: self.calls.append(("forget",))
+    def __init__(self, busy=False):
+        self.calls = []
+        self.speaker = Speaker(busy)
+        self.ai_say = lambda lines, seconds: self.calls.append(("ai_say", list(lines), seconds))
+        self.thinking = lambda text: self.calls.append(("thinking", text))
+        self.forget_thinking = lambda: self.calls.append(("forget",))
         self.say = lambda lines, seconds: self.calls.append(("say", list(lines), seconds))
 
 
@@ -98,17 +97,6 @@ class WiringTests(unittest.TestCase):
         app.on_ai_thinking("AI 正在解读 长江电力…")
         app.on_ai_forget()
         self.assertEqual(pet.calls, [("thinking", "AI 正在解读 长江电力…"), ("forget",)])
-
-    def test_the_classic_pet_just_talks(self):
-        """旧版贴图宠物：没有“思考中”这些动作，解读来了照普通的话说。"""
-        pet, monitor = Pet(kind="classic"), Monitor()
-        app = self.app(pet, monitor)
-        app.on_ai_thinking("AI 正在解读…")
-        app.on_ai_forget()
-        app._wait_quiet(1)                                    # 它没有后台说话的那条线程：不用等
-        self.assertEqual((pet.calls, monitor.held), ([], []))
-        app.on_ai_speech(["AI 解读：DIF 在 DEA 下方。", narrative.RISK], 30)
-        self.assertEqual((pet.calls, monitor.held), ([("say", ["AI 解读：DIF 在 DEA 下方。", narrative.RISK], 30)], [30]))
 
     def test_the_real_cat_speech_is_white_and_badged(self):
         """真的 KuroCatPet（不调 start，说话的那条线程换成记账的）：解读那段话整句共用角标「AI 解读」、不上色，

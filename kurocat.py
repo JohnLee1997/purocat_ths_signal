@@ -32,6 +32,7 @@ from PyQt5.QtGui import QColor, QPainter, QPixmap, QPolygonF
 from PyQt5.QtWidgets import QApplication
 
 import narrative
+import paths
 
 SOURCE = "信号助手"            # 气泡左边的角标
 EVENT_SOURCE = "指标提醒"      # 指标提醒（勾了要提醒的指标出了信号）的角标
@@ -54,9 +55,10 @@ RELEASE = {"version": "5.2.2", "file": "KuroCat-5.2.2-x64-setup.exe", "size": 44
 # 先把它存到 OFFICIAL_BACKUP，kurocat_custom/build.py restore 靠它换回去。
 OFFICIAL_SHA256 = "b6934c615d0c0619e260b42068d2869f0dda4f1a48a79383900d6921f4eee0af"
 OFFICIAL_BACKUP = os.path.join(os.path.dirname(EXE), "KuroCat.official-%s.exe" % RELEASE["version"])
-CUSTOM_EXE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kurocat_custom", "dist", "KuroCat.exe")
+CUSTOM_EXE = os.path.join(paths.base_dir(), "kurocat_custom", "dist", "KuroCat.exe")
 TAB_HINT = ("现在运行的 KuroCat 是官方版，右键菜单里没有「股票」页签，菜单暂时在右下角托盘的小猫图标上。\n"
-            "想把它加进去，在项目目录里运行：python kurocat_custom/build.py install")
+            "想把它加进去：从源码跑的话在项目目录里运行 python kurocat_custom/build.py install；"
+            "安装包版的重装一遍就有了")
 
 # 小猫会做的表情（KuroCat 的动作名 → 叫法）。"" 是不做表情，也就是待机
 EXPRESSIONS = (("", "不做表情"), ("happy", "开心"), ("curious", "好奇"), ("think", "思考"), ("boop", "打喷嚏"),

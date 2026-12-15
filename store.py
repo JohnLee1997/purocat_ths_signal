@@ -6,9 +6,10 @@ import os
 import time
 
 import indicators
+import paths
 import rules
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+DATA_DIR = os.path.join(paths.base_dir(), "data")
 SENT_MAX = 500           # “已提醒”的名单只留最近这么多条（每条信号最近一次提醒是哪天另有一张不裁的表，见 mark_alert）
 HISTORY_MAX = 2000       # 提醒过的信号留多少条：行情卡片下面的“信号历史”翻的就是它
 REPLACE_TRIES = 6        # 改名的那一下没成（正好有别的线程在读这个文件）：隔一小会儿再试这么多次

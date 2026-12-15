@@ -1,18 +1,16 @@
 """桌面宠物版信号助手。
 
-    python pet.py                正常启动：托盘图标 + 桌面宠物（KuroCat 小猫）+ 后台监控
-    python pet.py --demo         演示模式：不联网，用旧版的贴图宠物定时换动作、说话
-    python pet.py --shot 目录     把旧版宠物、菜单、四个面板各渲染一张图存到目录里，然后退出
-    python pet.py --install-kurocat   下载并安装桌宠 KuroCat 的官方安装包，然后退出
+    python pet.py                正常启动：桌宠（KuroCat 小猫，右键菜单里有「股票」页签）+ 后台监控
+    python pet.py --demo         演示模式：不联网，把小猫要说的话打进控制台
+    python pet.py --install-kurocat   安装桌宠 KuroCat（带「股票」页签的那一份），然后退出
 
-桌宠是开源的 KuroCat（kurocat.py 负责驱动它）。监控引擎到点让它播报一次（哪些自选建议买入、准备入场、
-先观望），中间隔几分钟唠一句（谁破了 5 日线、谁放量大涨、谁超跌）。
-KuroCat 自己的右键菜单里多了一个第四页签「股票」（外观 ｜ 互动 ｜ 系统 ｜ 股票）：行情、自选、指标、信号、提醒、设置六页，
-和下面的面板是同一套数据。那一页由 webui.py 和 web/ 提供，KuroCat 要用 kurocat_custom/ 里编译的那一份。
+桌宠是开源的 KuroCat（kurocat.py 负责驱动它），旧版的贴图宠物 2026-12-15 删掉了。监控引擎到点让它播报一次
+（哪些自选建议买入、准备入场、先观望），中间隔几分钟唠一句（谁破了 5 日线、谁放量大涨、谁超跌）。
+KuroCat 自己的右键菜单里多了一个第四页签「股票」（外观 ｜ 互动 ｜ 系统 ｜ 股票）：行情、自选、指标、信号、提醒、
+设置六页，设置都在那儿。那一页由 webui.py 和 web/ 提供，KuroCat 要用 kurocat_custom/ 里编译的那一份。
 说什么在 narrative.py，什么时候说在 monitor.py（一天的安排见 schedule.py，取数见 sources.py 和 quotes.py）。
-config.ini 里 [pet] kind = classic 可以换回旧版的贴图宠物。
 
-要用 Anaconda 的 Python（自带 PyQt5 和 numpy），后台运行用 pythonw.exe。
+要用 Anaconda 的 Python（自带 PyQt5 和 numpy），后台运行用 pythonw.exe；打包成 exe 的版本直接双击运行。
 """
 import configparser
 import datetime as dt
@@ -25,7 +23,10 @@ import threading
 import time
 import winreg
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):          # PyInstaller 打包以后：配置、日志挨着 exe 放（安装目录可写）
+    BASE_DIR = os.path.dirname(sys.executable)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(BASE_DIR, "config.ini")
 LOG_FILE = os.path.join(BASE_DIR, "check.log")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -36,9 +37,8 @@ _CONDA_BIN = os.path.join(os.path.dirname(sys.executable), "Library", "bin")
 if os.path.isdir(_CONDA_BIN) and _CONDA_BIN.lower() not in os.environ.get("PATH", "").lower():
     os.environ["PATH"] = _CONDA_BIN + os.pathsep + os.environ.get("PATH", "")
 
-from PyQt5.QtCore import QObject, QPoint, Qt, QTimer, pyqtSignal  # noqa: E402
-from PyQt5.QtGui import QColor, QCursor, QIcon, QImage, QPainter  # noqa: E402
-from PyQt5.QtWidgets import QApplication, QMenu, QMessageBox, QProgressDialog, QSystemTrayIcon  # noqa: E402
+from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QMessageBox, QProgressDialog  # noqa: E402
 
 import ai  # noqa: E402
 import kurocat  # noqa: E402
@@ -51,8 +51,6 @@ import quotes  # noqa: E402
 import rules  # noqa: E402
 import schedule  # noqa: E402
 from monitor import Monitor  # noqa: E402
-from panels import PlazaPanel, QuotesPanel, RuleDialog, RulesPanel, WatchlistPanel  # noqa: E402
-from pet_window import PetWindow  # noqa: E402
 from store import Store, first_run  # noqa: E402
 from webui import WebUI  # noqa: E402
 
@@ -216,12 +214,55 @@ def set_autostart(on):
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if on:
-                pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, '"%s" "%s"' % (pythonw, os.path.abspath(__file__)))
+                if getattr(sys, "frozen", False):                 # 打包成 exe 的：直接写 exe 的路径
+                    target = '"%s"' % sys.executable
+                else:
+                    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+                    target = '"%s" "%s"' % (pythonw, os.path.abspath(__file__))
+                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, target)
             else:
                 winreg.DeleteValue(key, RUN_NAME)
     except OSError as e:
         log("设置开机自启失败：%s" % e)
+
+
+class SilentPet:
+    """KuroCat 没装上、或者它的接口关着时先用这个顶着：不出声，监控、系统通知、推送照常。
+    装好 KuroCat（pet.py --install-kurocat）重启以后才有小猫。"""
+
+    speaker = None                # 没有头顶的气泡：AI 解读不用等它
+
+    def say(self, lines, seconds=8):
+        log("小猫没在（KuroCat 没装上或接口关着）：" + " / ".join(lines))
+
+    report = holdings_say = say
+
+    def show_alerts(self, alerts, seconds):
+        self.say(["、".join(a["title"] for a in alerts)], seconds)
+
+    def thinking(self, text):
+        pass
+
+    def ai_say(self, lines, seconds):
+        self.say(lines, seconds)
+
+    def forget_thinking(self):
+        pass
+
+    def set_faces(self, *args, **kwargs):
+        pass
+
+    def set_monitoring(self, on):
+        pass
+
+    def set_mood(self, mood):
+        pass
+
+    def preview(self, action):
+        pass
+
+    def quit(self):
+        pass
 
 
 class PetApp:
@@ -248,35 +289,23 @@ class PetApp:
         self.bridge = Bridge()
         for event in ("quotes", "signals", "alerts", "error", "status", "classes", "speech", "mood", "holdings"):
             self.monitor.on(event, getattr(self.bridge, event).emit)
-        self.bridge.quotes.connect(self.on_quotes)
-        self.bridge.signals.connect(self.on_signals)
-        self.bridge.classes.connect(self.on_classes)
-        self.bridge.speech.connect(self.on_speech)
         self.bridge.alerts.connect(self.on_alerts)
+        self.bridge.speech.connect(self.on_speech)
         self.bridge.mood.connect(self.on_mood)
         self.bridge.error.connect(lambda text: log("监控出错：" + text))
-        self.bridge.status.connect(self.set_tooltip)
         self.bridge.ai_speech.connect(self.on_ai_speech)
         self.bridge.ai_thinking.connect(self.on_ai_thinking)
         self.bridge.ai_forget.connect(self.on_ai_forget)
         self.bridge.holdings.connect(self.on_holdings)
 
-        # 演示和截图不依赖别的程序，一律用旧版宠物
-        kind = "classic" if demo else self.cfg.get("pet", "kind", fallback="kurocat").strip().lower()
-        if kind == "kurocat" and not kurocat.installed():
+        if not demo and not kurocat.installed():
             self._ask_install()
-        self.pet = self._make_pet(kind)
-        if hasattr(self.pet, "clicked"):            # 只有旧版贴图宠物是点它弹菜单；KuroCat 的菜单在它自己的右键菜单里
-            self.pet.clicked.connect(self.popup_menu)
-        if hasattr(self.pet, "moved"):              # 只有用旧版宠物拖动时才有
-            self.pet.moved.connect(self.on_moved)
+        self.pet = self._make_pet()
         if hasattr(self.pet, "set_faces"):          # 「提醒」页里设的表情联动和气泡颜色
             self.pet.set_faces(self.store.settings().get("expressions"), play=False, custom=self._custom_sides(),
                                bubbles=kurocat.bubbles_from(self.store.settings().get("bubbleColors"), self._custom_sides()))
         self.pet.set_monitoring(self.monitor.is_on())
-        self.panels = {}
-        self.tray = self._make_tray()
-        if hasattr(self.pet, "problem"):           # 只有用 KuroCat 的时候才有
+        if hasattr(self.pet, "problem"):           # KuroCat 出了状况（接口没开之类）
             self.pet.problem.connect(self.on_pet_problem)
         self.ai = None
         if not demo:                               # AI 解读：默认关着，「设置」页里填了密钥、打开开关才生效
@@ -284,7 +313,6 @@ class PetApp:
             self.ai.hooks.update(thinking=self.bridge.ai_thinking.emit, say=self.bridge.ai_speech.emit,
                                  quiet=self._wait_quiet, forget=self.bridge.ai_forget.emit)
             self.ai.start()
-        if kind == "kurocat" and not demo:         # 它右键菜单里的「股票」页签从这儿拿数据
             self.web = WebUI(self.store, self.monitor, log=log, autostart=autostart_enabled, ai=self.ai, portfolio=self.portfolio)
             self.web.changed.connect(self.on_changed)
             self.web.toggle_monitor.connect(self.set_monitoring)
@@ -294,7 +322,7 @@ class PetApp:
             self.web.quit_app.connect(self.quit)
             self.web.holdings_now.connect(self.say_holdings)
         if not demo:
-            state = kurocat.health() if kind == "kurocat" else None
+            state = kurocat.health()
             pet_text = "（KuroCat %s%s）" % (state["version"], "，带「股票」页签" if kurocat.has_tab(state) else "") \
                 if isinstance(state, dict) else ""
             log("桌面宠物已启动%s：%s" % (pet_text, self.monitor.status_text()))
@@ -310,39 +338,29 @@ class PetApp:
         if answer == QMessageBox.Yes:
             _wait_dialog("正在下载并安装 KuroCat…", lambda: kurocat.install(log))
 
-    def _make_pet(self, kind):
-        """要哪一种桌宠。KuroCat 没装上、或者它的接口关着，这次先用旧版的贴图宠物顶着。"""
-        if kind == "kurocat":
-            pet = kurocat.KuroCatPet(self.cfg, log)
-            try:
-                if pet.start():
-                    return pet
-                log("没有安装 KuroCat，这次先用旧版的贴图宠物。可以运行 pet.py --install-kurocat 安装。")
-            except RuntimeError as e:
-                log(str(e))
-                QMessageBox.information(None, "KuroCat 听不到", "%s\n\n在它的小猫或者托盘图标上右键，打开「MCP 扩展」就好。"
-                                              "这次先用旧版的贴图宠物。" % e)
-        return PetWindow(self.cfg.getint("pet", "height", fallback=170), pos=self.store.settings().get("pet_pos"))
+    def _make_pet(self):
+        """桌宠只有 KuroCat 一种（旧版贴图宠物删了）。它没装上、接口关着，先用不出声的 SilentPet 顶着。"""
+        pet = kurocat.KuroCatPet(self.cfg, log)
+        try:
+            if pet.start():
+                return pet
+            log("没有安装 KuroCat，这次先不出声地跑着。运行 pet.py --install-kurocat 装上它。")
+        except RuntimeError as e:
+            log(str(e))
+            QMessageBox.information(None, "KuroCat 听不到", "%s\n\n在它的小猫或者托盘图标（股票版）上右键，打开「MCP 扩展」就好。\n"
+                                          "这次先不出声地跑着。" % e)
+        return SilentPet()
 
     # ---------- 监控事件 ----------
-    def on_quotes(self, found):
-        if "quotes" in self.panels:
-            self.panels["quotes"].update_quotes(found)
-
-    def on_signals(self, notes):
-        if "quotes" in self.panels:
-            self.panels["quotes"].update_signals(notes)
-
-    def on_classes(self, classes):
-        if "quotes" in self.panels:
-            self.panels["quotes"].update_classes(classes)
-
     def on_speech(self, lines, seconds, kind):
         """宠物说话：冒气泡。定时播报、盘前提醒、盘后复盘另外弹一次系统通知、走一遍推送，人不在电脑前也能看到。
         模拟持仓的盈亏提醒（holdings）是白气泡、角标「模拟持仓」，不弹通知。"""
-        if kind in ("report", "pre", "post") and hasattr(self.pet, "report"):     # 小猫头顶的气泡短，这几段要另外排一下
+        if self.demo:                              # 演示模式没有小猫：把要说的话打进控制台
+            print("小猫：" + " / ".join(lines))
+            return
+        if kind in ("report", "pre", "post"):      # 小猫头顶的气泡短，这几段要另外排一下
             self.pet.report(lines, seconds, market_first=kind == "post")
-        elif kind == "holdings" and hasattr(self.pet, "holdings_say"):
+        elif kind == "holdings":
             self.pet.holdings_say(lines, seconds)
         else:
             self.pet.say(lines, seconds)
@@ -419,23 +437,14 @@ class PetApp:
                     return
             time.sleep(0.25)
 
-    def set_tooltip(self, text):
-        self.tray.setToolTip("信号助手：" + text)
-
     def on_pet_problem(self, text):
-        """小猫出了状况：托盘上弹个提示，不然它不说话了也没人知道为什么。"""
-        self.tray.showMessage("信号助手", text, QSystemTrayIcon.Warning, 12000)
-
-    def on_moved(self, x, y):
-        data = self.store.settings()
-        data["pet_pos"] = [x, y]
-        self.store.save_settings(data)
+        """小猫出了状况：记一条日志（没装上它也不会说话，原因写在这儿）。"""
+        log("桌宠出了状况：" + text)
 
     # ---------- 「提醒」页里的表情联动 ----------
     def on_mood(self, mood):
         """监控引擎说整体情况变了：小猫换成平时该有的神情。"""
-        if hasattr(self.pet, "set_mood"):
-            self.pet.set_mood(mood)
+        self.pet.set_mood(mood)
 
     def _custom_sides(self):
         """自己建的方向的代号：「表情联动」里给它们选过表情的才算数。"""
@@ -452,78 +461,15 @@ class PetApp:
         if hasattr(self.pet, "preview"):
             self.pet.preview(action)
 
-    # ---------- 菜单与面板 ----------
-    def popup_menu(self):
-        if getattr(self.pet, "alert_until", 0):  # 旧版宠物正在演示提醒动作时点它：先恢复，再弹菜单
-            self.pet.dismiss()
-        menu = QMenu()
-        menu.addAction("自选管理…", self.open_panel("watchlist"))
-        menu.addAction("自选实时行情…", self.open_panel("quotes"))
-        menu.addAction("指标广场…", self.open_panel("plaza"))
-        menu.addAction("买卖信号设置…", self.open_panel("rules"))
-        menu.addSeparator()
-        on = self.monitor.is_on()
-        toggle = menu.addAction("监控：开启中（点击关闭）" if on else "监控：已关闭（点击开启）")
-        toggle.triggered.connect(lambda: self.set_monitoring(not on))
-        auto = menu.addAction("开机自动启动")
-        auto.setCheckable(True)
-        auto.setChecked(autostart_enabled())
-        auto.toggled.connect(set_autostart)
-        menu.addSeparator()
-        menu.addAction("退出", self.quit)
-        menu.exec_(QCursor.pos())
-
-    def open_panel(self, key):
-        def show():
-            panel = self._panel(key)
-            if key == "quotes":
-                panel.refresh_list()
-                panel.update_quotes(self.monitor.last_quotes)
-                panel.update_signals(self.monitor.last_signals)
-                panel.update_classes(self.monitor.classes)
-            elif key == "watchlist":
-                panel.reload()
-            panel.show()
-            panel.raise_()
-            panel.activateWindow()
-        return show
-
-    def _panel(self, key):
-        if key not in self.panels:
-            if key == "watchlist":
-                panel = WatchlistPanel(self.store, on_add=self.monitor.fetch_new)   # 新加的自选：马上为它取一回
-            elif key == "quotes":
-                # 标题里写明按哪根 K 线算（「总信号」里选的做法）
-                panel = QuotesPanel(self.store, on_visible=lambda v: setattr(self.monitor, "need_quotes", v),
-                                    mode=lambda: periods.scope(periods.periods_of(self.monitor.signal_mode())))
-            else:
-                panel = PlazaPanel(self.store, self.monitor) if key == "plaza" else RulesPanel(self.store, self.monitor)
-            if hasattr(panel, "changed"):        # 行情面板只看不改，没有 changed
-                panel.changed.connect(self.on_changed)
-            self.panels[key] = panel
-        return self.panels[key]
-
     def on_changed(self):
         """自选库、指标或规则改了：让引擎马上重算一遍。"""
         self.monitor.touch()
-        if "quotes" in self.panels:
-            self.panels["quotes"].refresh_list()
-        if "plaza" in self.panels:
-            self.panels["plaza"].reload()
         self.pet.say(["设置已更新，马上重算一遍"], 4)
 
     def set_monitoring(self, on):
         self.monitor.set_on(on)
         self.pet.set_monitoring(on)
         self.pet.say(["监控已开启"] if on else ["监控已关闭，我睡了"], 4)
-        self.set_tooltip(self.monitor.status_text())
-
-    def _make_tray(self):
-        tray = QSystemTrayIcon(QIcon(self.pet.icon()))
-        tray.setToolTip("信号助手")
-        tray.activated.connect(lambda reason: self.popup_menu() if reason == QSystemTrayIcon.Trigger else None)
-        tray.show()
-        return tray
 
     # ---------- 退出 ----------
     def quit(self):
@@ -562,99 +508,11 @@ def _wait_dialog(text, fn):
     return result[0] if result else False
 
 
-def _composited(widget):
-    """把透明窗口的截图衬在深色底上，方便看。"""
-    img = widget.grab().toImage()
-    bg = QImage(img.width(), img.height(), QImage.Format_ARGB32)
-    bg.fill(QColor(58, 66, 86))
-    painter = QPainter(bg)
-    painter.drawImage(0, 0, img)
-    painter.end()
-    return bg
-
-
-def shoot(app, pet, out_dir):
-    """把宠物各种样子、菜单、四个面板各渲染一张图，存到 out_dir。"""
-    os.makedirs(out_dir, exist_ok=True)
-    win, tiles = pet.pet, []            # 截图模式用的是旧版宠物
-
-    def shot(name):
-        if win.bubble:
-            win.bubble["start"] -= 30               # 气泡里的字已经全部冒出来了的样子
-        win.pose_since -= 1                          # 跳过换动作时的淡入
-        app.processEvents()
-        tiles.append((name, _composited(win)))
-
-    win.show_alerts(sample_alerts("buy"), 60)
-    shot("alert_buy")
-    win.dismiss()
-    win.show_alerts(sample_alerts("reduce"), 60)
-    shot("alert_reduce")
-    win.dismiss()
-    win.show_alerts(sample_alerts("drop"), 60)
-    shot("alert_drop")
-    win.dismiss()
-    shot("idle")
-    win.say(["监控已开启，正在盯着 3 只自选"], 60)
-    shot("say")
-    win.say(list(DEMO_REPORT), 60)
-    shot("report")
-    win.dismiss()
-    win.set_monitoring(False)
-    shot("rest")
-    win.set_monitoring(True)
-    width = sum(t.width() for _, t in tiles) + 12 * (len(tiles) + 1)
-    height = max(t.height() for _, t in tiles) + 24
-    sheet = QImage(width, height, QImage.Format_ARGB32)
-    sheet.fill(QColor(150, 150, 150))
-    painter = QPainter(sheet)
-    x = 12
-    for _, tile in tiles:
-        painter.drawImage(x, height - 12 - tile.height(), tile)
-        x += tile.width() + 12
-    painter.end()
-    sheet.save(os.path.join(out_dir, "pet.png"))
-
-    menu = QMenu()
-    menu.addAction("自选管理…")
-    menu.addAction("自选实时行情…")
-    menu.addAction("指标广场…")
-    menu.addAction("买卖信号设置…")
-    menu.addSeparator()
-    menu.addAction("监控：开启中（点击关闭）")
-    auto = menu.addAction("开机自动启动")
-    auto.setCheckable(True)
-    menu.addSeparator()
-    menu.addAction("退出")
-    menu.popup(QPoint(300, 300))
-    app.processEvents()
-    menu.grab().save(os.path.join(out_dir, "menu.png"))
-    menu.hide()
-
-    for key in ("watchlist", "quotes", "plaza", "rules"):
-        panel = pet._panel(key)
-        if key == "quotes":
-            panel.update_quotes(sample_quotes())
-            panel.update_signals({s: note for s, *_, note in SAMPLE})
-            panel.update_classes(dict(DEMO_CLASSES))
-        panel.show()
-        app.processEvents()
-        panel.grab().save(os.path.join(out_dir, key + ".png"))
-        panel.hide()
-    dialog = RuleDialog(None, rules.DEFAULT_RULES[3], pet.store.library())
-    dialog.show()
-    app.processEvents()
-    dialog.grab().save(os.path.join(out_dir, "rule_dialog.png"))
-    dialog.hide()
-    log("截图已保存到 %s" % out_dir)
-
-
 def main():
     import argparse
     ap = argparse.ArgumentParser(description="桌面宠物版信号助手")
-    ap.add_argument("--demo", action="store_true", help="演示模式：不联网，定时换动作、说话")
-    ap.add_argument("--shot", metavar="DIR", help="把旧版宠物、菜单、面板各渲染一张图到这个目录，然后退出")
-    ap.add_argument("--install-kurocat", action="store_true", help="下载并安装桌宠 KuroCat 的官方安装包，然后退出")
+    ap.add_argument("--demo", action="store_true", help="演示模式：不联网，把小猫要说的话打进控制台")
+    ap.add_argument("--install-kurocat", action="store_true", help="安装桌宠 KuroCat（带「股票」页签的那一份），然后退出")
     args = ap.parse_args()
     if args.install_kurocat:
         sys.exit(0 if kurocat.install(log) else 1)
@@ -663,17 +521,15 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("信号助手")
+    app.setApplicationName("KuroCat股票版")
     app.setStyleSheet(STYLE)
-    pet = PetApp(demo=args.demo or bool(args.shot))
+    pet = PetApp(demo=args.demo)
     pet.pet.start()
     pet.monitor.start()
     if pet.web:
         pet.web.start()
-    if args.shot:
-        QTimer.singleShot(600, lambda: (shoot(app, pet, args.shot), pet.quit()))
-    elif args.demo:
-        pet.pet.say(["演示模式：不联网，每 6 秒换一次动作或者说一句话。点宠物可以打开菜单。"], 10)
+    if args.demo:
+        print("演示模式：不联网。小猫要说的话都会打在这儿（没有别的小猫界面）。按 Ctrl+C 退出。")
     sys.exit(app.exec_())
 
 

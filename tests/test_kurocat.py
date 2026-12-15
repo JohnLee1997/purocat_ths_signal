@@ -7,7 +7,6 @@ import unittest
 
 import kurocat
 import narrative
-import pet_window
 
 STRIPPED = kurocat.TRIM + " "
 
@@ -384,9 +383,6 @@ class FaceTests(unittest.TestCase):
         """菜单在 KuroCat 自己的右键菜单里，小猫旁边那个 ☰ 小按钮去掉了。"""
         self.assertFalse(hasattr(kurocat, "MenuHandle"))
         self.assertFalse(hasattr(self.pet, "clicked"))
-
-    def test_sprite_pet_knows_indicator_events(self):
-        self.assertEqual(pet_window.ALERT_POSES["event"], "excited")
 
 
 class BatchTests(unittest.TestCase):

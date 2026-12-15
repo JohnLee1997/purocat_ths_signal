@@ -4,8 +4,17 @@ data/
 # 运行日志
 check.log
 
+# 打包的产物（exe、安装包、组装目录）
+dist/
+build/
+packaging/release/
+packaging/*-安装包.exe
+
 # 缓存和本机工具的目录
 __pycache__/
 *.pyc
 .idea/
 .zcode/
+
+# PyInstaller 留在项目根目录的 spec（每次打包自动重写）
+/*.spec

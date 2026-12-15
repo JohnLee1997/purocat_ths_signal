@@ -14,7 +14,8 @@
                             因为菜单关掉 10 秒后窗口会被销毁、页面重新加载）
   src-tauri/src/updater.rs  check_latest_update 不再联网，直接返回"已是最新"（不这样的话一升级页签就没了）
   src-tauri/src/mcp.rs      /health 多返回一个 stocksTab 字段，信号助手靠它认出这是带页签的版本
-  locales/*.json            九个语言文件各加一个页签名
+  locales/*.json            九个语言文件各加一个页签名；托盘图标的名字从 KuroCat 改成「KuroCat股票版」
+                            （信号助手自己不再放托盘图标，控制栏里只留这一个）
 
   另外修 KuroCat 自己的一个毛病（2026-12-11）：菜单打开的时候打字，小猫不跟着敲。
   原因在 Windows：一个进程给自己的键盘注册了 Raw Input 以后（KuroCat 的窗口库 tao 就这么干），
@@ -401,7 +402,7 @@ def apply(repo):
 
     locales = sorted((repo / "locales").glob("*.json"))
     if len(locales) != len(TAB_LABELS):
-        raise SystemExit("locales 里有 %d 个语言文件，补丁认识的是 %d 个" % (len(locales), len(TAB_LABELS)))
+        raise SystemExit("locales 里有 %d 个语言文件，补丁认识的是 %d 个" % len(locales))
     for path in locales:
         label = TAB_LABELS.get(path.stem)
         if label is None:
@@ -413,6 +414,10 @@ def apply(repo):
                           raw.decode("utf-8").replace("\r\n", "\n"))
         if n != 1:
             raise SystemExit("%s：没找到 tab_sys（出现了 %d 次）" % (path.name, n))
+        # 托盘图标的名字：官方叫 KuroCat，这儿叫「KuroCat股票版」（信号助手自己不再放托盘图标，两个图标合成这一个）
+        text, n = re.subn(r'"tooltip": "KuroCat"', '"tooltip": "KuroCat股票版"', text)
+        if n != 1:
+            raise SystemExit("%s：没找到托盘的 tooltip（出现了 %d 次）" % (path.name, n))
         path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
     print("补丁已打上：%s" % repo)
 

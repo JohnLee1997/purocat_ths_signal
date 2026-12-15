@@ -18,6 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 
+import paths
 import periods
 import sources
 from bars import Bar, Quote, is_index, minute_index
@@ -26,7 +27,7 @@ from periods import CLOSE_TIME
 __all__ = ["Bar", "Quote", "is_index"]     # K 线、报价这两个类在 bars.py；一直用 quotes.Bar、quotes.Quote 的地方照旧
 
 BAR_COUNT = sources.HISTORY
-CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "bars")
+CACHE_DIR = os.path.join(paths.base_dir(), "data", "bars")
 LIVE_START = dt.time(9, 25)       # 9:25 集合竞价后开始有当天的 K 线
 FACTOR_DAYS = 3                  # 复权因子表几天刷新一次（只有除权那天才变）
 MINUTE_FRESH = 60                # 分时线多久以内取过就不再取（一分钟一根，取勤了也一样）
