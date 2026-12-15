@@ -8,6 +8,8 @@
 
 上传哪些文件、怎么配令牌，详细说明见同目录的「发布到GitHub.md」。
 
+地址：https://github.com/JohnLee1997/purocat_ths_signal
+
 它做四件事：
 
 1. 检查 git 身份不是占位的（thsPrj <thsprj@local> 是当初 git init 用的占位，传之前要换成你自己的，
