@@ -207,14 +207,18 @@ class Store:
 
 
 def first_run(store, cfg_path):
-    """启动时先把数据整理一遍，做过了再做也不会出错：规则文件是老写法的换成新的，新装的上默认规则，
-    「大盘资金进场」给还没有的指标库补上，最后把旧 config.ini 里盯的指数搬进自选库。"""
+    """启动时先把数据整理一遍，做过了再做也不会出错：老写法的规则文件换成新的写法（只换一次），
+    最后把旧 config.ini 里盯的指数搬进自选库。全新安装不预置任何规则和指标——信号让用户自己填。"""
     rule_list = store.rules()
-    if rule_list is None:                            # 新装
-        rule_list = [dict(rule) for rule in rules.DEFAULT_RULES]
-        store.save_rules(rule_list)
-    upgrade_rules(store, rule_list)
-    seed_library(store)
+    if rule_list is None:                            # 新装：一条规则都不预置，版本直接记到最新（upgrade 里的补规则只给老用户）
+        store.save_rules([])
+        settings = store.settings()
+        settings["rulesVersion"] = RULES_VERSION
+        settings["libraryVersion"] = LIBRARY_VERSION
+        store.save_settings(settings)
+    else:
+        upgrade_rules(store, rule_list)
+        seed_library(store)
     if store.watchlist():
         return
     old = configparser.ConfigParser()

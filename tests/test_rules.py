@@ -341,7 +341,8 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual((self.store.rules(), self.store.settings()), before)
 
     def test_deleted_defaults_do_not_grow_back(self):
-        first_run(self.store, self.no_config)
+        self.store.save_rules([dict(rule) for rule in rules.DEFAULT_RULES])
+        first_run(self.store, self.no_config)                # 老用户第一次跑到新版：补上「超跌」「站上5日均线」
         kept = self.store.rules()[:4]                        # 用户把那两条删了，又改了第一条的天数
         kept[0] = dict(kept[0], valid=8)
         self.store.save_rules(kept)
@@ -356,14 +357,25 @@ class UpgradeTests(unittest.TestCase):
         self.assertEqual((names.count("超跌"), names[-1]), (1, "站上5日均线"))
         self.assertEqual(self.store.rules()[3], mine)
 
-    def test_fresh_install_gets_the_new_defaults(self):
+    def test_fresh_install_gets_no_preset_rules(self):
         store = Store(os.path.join(self.tmp, "新装"))
         first_run(store, self.no_config)
-        self.assertEqual(store.rules(), rules.DEFAULT_RULES)
+        self.assertEqual(store.rules(), [])                                  # 一条规则都不预置，信号让用户自己填
         self.assertEqual(store.settings(), {"rulesVersion": RULES_VERSION, "libraryVersion": LIBRARY_VERSION})
         self.assertEqual([(w["symbol"], w["name"]) for w in store.watchlist()], [(INDEX, "上证指数")])
-        self.assertEqual(list(store.user_indicators()), ["大盘资金进场"])
-        self.assertNotIn("大盘资金进场", indicators.builtin_names())                # 它不再是内置的了
+        self.assertEqual(list(store.user_indicators()), [])                   # 「大盘资金进场」也不种了
+        first_run(store, self.no_config)                                     # 再启动一回也不变
+        self.assertEqual((store.rules(), list(store.user_indicators())), ([], []))
+
+    def test_an_upgrade_still_seeds_the_library(self):
+        """老用户（有规则文件）第一次跑到新版：规则换写法、「大盘资金进场」照旧补上——升级的人不受清预置影响。"""
+        store = Store(os.path.join(self.tmp, "升级"))
+        store.save_rules([{"name": "自己的", "side": "watch", "expr": "CLOSE>OPEN", "conds": []}])
+        first_run(store, self.no_config)
+        saved = store.rules()
+        self.assertEqual(saved[0]["side"], "ready")                          # 老写法换成了代号
+        self.assertIn("超跌", [r["name"] for r in saved])                    # 老用户缺的还是补上
+        self.assertIn("大盘资金进场", store.user_indicators())
 
     def test_strange_files_are_left_alone(self):
         self.store.save_rules({"不是": "列表"})
