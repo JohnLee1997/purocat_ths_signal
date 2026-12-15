@@ -402,5 +402,84 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(kurocat.batches([line]), [line[:4], line[4:8], line[8:]])
 
 
+class WatchdogTests(unittest.TestCase):
+    """小猫被关掉（不是我们关的）：整个软件跟着退出，不再把它拉起来（拉起来就成了"退出以后过一会又自己启动"）。
+    我们自己请它重启（不响应时）不算被关；刚拉起的 60 秒内也不算。"""
+
+    def setUp(self):
+        self.saved = {name: getattr(kurocat, name) for name in ("installed", "health", "_main_window", "launch", "close_cat")}
+        self.calls = []
+        kurocat.launch = lambda: self.calls.append("launch")
+        kurocat.close_cat = lambda port=0: self.calls.append("close")
+        kurocat.installed = lambda: True
+        kurocat.health = lambda port=0: {"ok": True}          # 默认：猫好好开着
+        kurocat._main_window = lambda: (0, 0, 0, 100, 100)
+        self.closed = []
+        self.pet = kurocat.KuroCatPet(configparser.ConfigParser(), log=lambda text: None)
+        self.pet.speaker = FakeSpeaker([])
+        self.pet.closed.connect(lambda: self.closed.append(True))
+
+    def tearDown(self):
+        for name, fn in self.saved.items():
+            setattr(kurocat, name, fn)
+
+    def gone(self, monitoring=True):
+        kurocat.health = lambda port=0: None
+        kurocat._main_window = lambda: None
+        self.pet.on = monitoring
+        self.pet._launched_at = time.time() - kurocat.LAUNCH_GRACE - 1
+
+    def test_a_closed_cat_quits_the_app_instead_of_relaunching(self):
+        self.gone()
+        self.pet.check()
+        self.assertEqual(self.closed, [True])                 # 退出整个软件
+        self.assertEqual(self.calls, [])                      # 不再把它拉起来
+        self.pet.check()                                       # 第二轮不会又来一遍
+        self.assertEqual(self.closed, [True])
+
+    def test_a_closed_cat_quits_even_with_monitoring_off(self):
+        """监控关着也一样：猫没了就没有设置入口了，助手别变成看不见的僵尸。"""
+        self.gone(monitoring=False)
+        self.pet.check()
+        self.assertEqual((self.closed, self.calls), ([True], []))
+
+    def test_within_the_launch_grace_nothing_happens(self):
+        """刚拉起 60 秒内猫还没冒头不算被关（它启动慢的时候）。"""
+        self.gone()
+        self.pet._launched_at = time.time()
+        self.pet.check()
+        self.assertEqual((self.closed, self.calls), ([], []))
+
+    def test_turning_monitoring_on_brings_a_missing_cat_back(self):
+        """开监控的时候猫不在：这回是你要它回来，拉起来（老行为，留着）。"""
+        self.gone()
+        self.pet._wake_sleep(True)
+        self.assertEqual(self.calls, ["launch"])
+
+    def test_a_deaf_cat_is_restarted_by_us_without_quitting(self):
+        """猫开着但一直不响应：我们自己关它再拉它，不算被用户关掉，也不退出。"""
+        kurocat.health = lambda port=0: None
+        self.pet.on = True
+        self.pet._deaf_since = time.time() - kurocat.DEAF_SECONDS - 1
+        restarts = []
+        self.pet._restart = lambda: restarts.append(True)
+        self.pet.check()
+        for _ in range(40):                                    # check 把重启丢到线程里去，等它一下
+            if restarts:
+                break
+            time.sleep(0.05)
+        self.assertEqual((restarts, self.closed), ([True], []))
+
+    def test_a_deaf_cat_is_left_alone_when_monitoring_off(self):
+        kurocat.health = lambda port=0: None
+        self.pet.on = False
+        self.pet._deaf_since = time.time() - kurocat.DEAF_SECONDS - 1
+        restarts = []
+        self.pet._restart = lambda: restarts.append(True)
+        self.pet.check()
+        time.sleep(0.2)
+        self.assertEqual((restarts, self.closed), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -573,6 +573,7 @@ class KuroCatPet(QObject):
     """主程序眼里的"桌宠"：会说话、会做表情。真正显示的是 KuroCat，这里只负责驱动它。
     菜单就是小猫自己的右键菜单里的「股票」页签（要我们自己编译的那一份 KuroCat 才有，见 webui.py）。"""
     problem = pyqtSignal(str)        # 小猫出了状况（比如它把接口关了），主程序在托盘上提示
+    closed = pyqtSignal()            # 小猫被关掉了（不是我们关的）：整个软件跟着退出，别再把它拉起来
 
     def __init__(self, cfg, log=print):
         super().__init__()
@@ -592,6 +593,7 @@ class KuroCatPet(QObject):
         self.view_w = float(MIN_VIEW)     # 它的窗口现在的宽度（CSS 像素），follow 里随时更新
         self._launched_at = 0.0
         self._deaf_since = 0.0
+        self._closing = False         # 是我们请它关的（不响应时重启、退出）：这不算被用户关掉
         self.timer = QTimer(self, interval=500, timeout=self.follow)
         self.watch = QTimer(self, interval=15000, timeout=self.check)
         self.nap = QTimer(self, interval=NAP_SECONDS * 1000, timeout=self._nap_tick)
@@ -634,18 +636,25 @@ class KuroCatPet(QObject):
         return pill_limit(self.view_w)
 
     def check(self):
-        """每 15 秒看一眼。小猫不在了（被关掉、崩了），监控还开着就再拉起来；开着但接口一直不响应
-        （有窗口、却听不到我们说话），过了半分钟就请它重启。它把「MCP 扩展」关了的话不动它，那是你的选择。"""
-        if not self.on or not installed():
+        """每 15 秒看一眼。小猫不在了（被关掉、崩了、没能启动）——不是我们关的——就是你要退出这个软件：
+        整个助手跟着退，不再把它拉起来（拉起来就成了“退出以后过一会又自己启动”）。开着但接口一直不响应
+        （有窗口、却听不到我们说话），过了半分钟还是请它重启，监控关着的时候不打扰。"""
+        if not installed() or self._closing:
             return
         state = health(self.port)
         self._check_tab(state)
         if state is not None:
             self._deaf_since = 0.0
-        elif _main_window() is None:
+            return
+        if _main_window() is None:
             if time.time() - self._launched_at > LAUNCH_GRACE:
-                self._launch()
-        elif not self._deaf_since:
+                self.log("KuroCat 关掉了，信号助手跟着退出。要用的时候再启动它。")
+                self._closing = True
+                self.closed.emit()
+            return
+        if not self.on:
+            return
+        if not self._deaf_since:
             self._deaf_since = time.time()
         elif time.time() - self._deaf_since > DEAF_SECONDS:
             self._deaf_since = 0.0
@@ -662,8 +671,10 @@ class KuroCatPet(QObject):
 
     def _restart(self):
         self.log("KuroCat 开着但一直不响应，请它重启一下…")
+        self._closing = True          # 这一下是我们关的，别当成被用户关掉
         close_cat(self.port)
         self._launch()
+        self._closing = False
 
     def _missing(self):
         """小猫不在（关掉了、崩了），而且最近没刚拉起过：免得它启动慢的时候被反复拉。"""
@@ -785,6 +796,7 @@ class KuroCatPet(QObject):
             event(self.port, kind="action", action="wake" if on else "sleep")
 
     def quit(self):
+        self._closing = True          # 退出路上它消失是应该的，别再触发 closed
         self.timer.stop()
         self.watch.stop()
         self.nap.stop()

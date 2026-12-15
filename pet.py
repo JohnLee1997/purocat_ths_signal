@@ -307,6 +307,8 @@ class PetApp:
         self.pet.set_monitoring(self.monitor.is_on())
         if hasattr(self.pet, "problem"):           # KuroCat 出了状况（接口没开之类）
             self.pet.problem.connect(self.on_pet_problem)
+        if hasattr(self.pet, "closed"):            # 小猫被关掉了：退出整个软件（而不是把它再拉起来）
+            self.pet.closed.connect(self.quit)
         self.ai = None
         if not demo:                               # AI 解读：默认关着，「设置」页里填了密钥、打开开关才生效
             self.ai = ai.Assistant(self.store, self.monitor, self.cfg, log=log)
