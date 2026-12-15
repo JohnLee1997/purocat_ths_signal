@@ -18,3 +18,4 @@ __pycache__/
 
 # PyInstaller 留在项目根目录的 spec（每次打包自动重写）
 /*.spec
+/packaging/
