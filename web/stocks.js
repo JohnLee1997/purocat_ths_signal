@@ -2068,7 +2068,7 @@
         text: '日、周、月、季、年的 K 线都从本地日线上合成；历史一次取全，之后每天自动补新的几根，永久留在本机 data\\bars（现在 '
           + state.bars.files + ' 个文件，共 ' + state.bars.mb + ' MB）。' }),
       archLine ? el('div', { class: 'ths-sig', text: archLine }) : null,
-      el('div', { class: 'ths-btns ths-even' },
+      el('div', { class: 'ths-btns ths-stack' },
         el('button', { class: 'sub-action-btn', type: 'button', onclick: () => {
           window.open(BASE + '/api/data/export');
         } }, '导出（zip）'),

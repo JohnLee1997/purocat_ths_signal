@@ -22,6 +22,7 @@
 .ths-item-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.8px; color: #e8ebf1; }
 .ths-btns { display: grid; grid-auto-flow: column; grid-auto-columns: auto; gap: 4px; flex: 0 0 auto; }
 .ths .ths-btns.ths-even { grid-auto-columns: minmax(0, 1fr); width: 100%; }
+.ths .ths-btns.ths-stack { grid-auto-flow: row; grid-template-columns: 1fr; width: 100%; }   /* K线数据卡：按钮字长，一颗一行 */
 .ths-err { font-size: 10.3px; color: #ff98a0; white-space: nowrap; }
 .ths .ths-btns > .sub-action-btn { flex-shrink: 0; padding: 4px 7px; font-size: 10.8px; white-space: nowrap; }
 .ths .ths-danger { border-color: rgba(240, 93, 103, 0.45); background: rgba(240, 93, 103, 0.12); color: #ff98a0; }
