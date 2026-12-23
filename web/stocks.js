@@ -2060,7 +2060,7 @@
     }));
     const bad = A ? Object.keys(A.failed || {}).length : 0;
     const archLine = A ? (A.running
-      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 个文件……（这一页过一会儿会自己刷新）'
+      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 只……（这一页过一会儿会自己刷新）'
       : '每日存档：收盘后自动补到最新' + (A.at ? '（已补到 ' + A.at + (A.atTime ? ' ' + A.atTime : '') + '）' : '') +
         (bad ? '，有 ' + bad + ' 只没补上' : '')) : '';
     return el('section', { class: 'menu-card' }, title('K线数据'),

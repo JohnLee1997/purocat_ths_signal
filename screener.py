@@ -551,6 +551,8 @@ class Archiver:
             self.progress = {"done": 0}
             return
         self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                     "total": len(files), "failed": failed})
-        self.log("K 线存档补到 %s：%d 个文件%s。" % (expect, len(files),
-                 "，%d 只没补上（设置页可重试）" % len(failed) if failed else ""))
+                     "total": len(by_sym), "failed": failed})      # total 按代码数：和进度同一个口径
+        self.progress = {"done": len(by_sym)}
+        self.log("K 线存档补到 %s：%d 个文件（%d 只）%s。" % (
+            expect, len(files), len(by_sym),
+            "，%d 只没补上（设置页可重试）" % len(failed) if failed else ""))

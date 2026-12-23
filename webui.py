@@ -1037,7 +1037,7 @@ class WebUI(QObject):
         """「设置」页的补档按钮：有失败的先只重试那几只，没有就整份补到最新（每天收盘后也会自动做）。"""
         st = self.archive.status()
         if st["running"]:
-            raise ValueError("正在补档呢，过一会儿再来看。")
+            return {"note": "正在补档（%d/%d）……等它跑完，这一页过一会儿会自己刷新。" % (st.get("done", 0), st.get("total", 0))}
         self.archive.start(sorted(st["failed"]) or None)
         return {"note": ("重试 %d 只没补上的……过一会儿刷新这一页看结果。" % len(st["failed"])) if st["failed"]
                 else "开始把存档补到最新……过一会儿刷新这一页看结果。"}
