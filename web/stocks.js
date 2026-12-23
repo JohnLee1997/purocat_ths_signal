@@ -1316,12 +1316,13 @@
       title('选股公式（同花顺/通达信写法）'), source,
       row('选股范围', el('span', { class: 'card-chip', text: 'A股 · 沪深（不含北交所）' })),
       row('剔除名单', excl('ST', 'ST'), excl('自选', '自选里的')),
-      row('选股周期', seg('seg-3', S.periods || [], () => d.period, (v) => { d.period = v; })),
+      row('选股周期', seg('seg-' + Math.min(6, Math.max(2, (S.periods || []).length || 3)), S.periods || [],
+        () => d.period, (v) => { d.period = v; })),
       row('复权方式', seg('seg-2', S.adjusts || [], () => d.adjust, (v) => { d.adjust = v; })),
       row('K线数量', seg('seg-3', (S.barChoices || [280, 400, 700]).map((b) => [String(b), b + ' 根']),
         () => String(d.bars), (v) => { d.bars = Number(v); })),
       row('时间段', el('div', { class: 'ths-dates' }, start, end)),
-      el('div', { class: 'ths-tip', text: '命中 = 时间段最后一根 K 线上条件成立（和通达信选股一个意思）；要“区间里出现过”，公式里自己写 EXIST(条件,N)。周线、月线由日线合成，根数不够时按拿得到的算。' }),
+      el('div', { class: 'ths-tip', text: '命中 = 时间段最后一根 K 线上条件成立（和通达信选股一个意思）；要“区间里出现过”，公式里自己写 EXIST(条件,N)。周线、月线、季线、年线由日线合成，根数不够时按拿得到的算。头一回全市场选股要现取 K 线（约一两分钟，之后就是秒级）。' }),
       el('div', { class: 'ths-btns ths-even' },
         el('button', { class: 'fishing-cta-btn', type: 'button', onclick: () => act(async () => {
           await api('screen/save', { name: d.name, desc: d.desc, source: d.source, period: d.period, adjust: d.adjust,
@@ -2031,9 +2032,10 @@
         text: '测一下：通了，它回“' + aiTest.text + '”，用了 ' + aiTest.seconds + ' 秒' }) : null);
   }
 
-  // K 线数据：一次取全、永久增量地攒在本地；导出成 zip，导入别的机器导出的 zip / csv 补齐缺的日子
+  // K 线数据：一次取全、永久增量地攒在本地，每天收盘后自动补档；导出成 zip，导入补齐缺的日子
   function barsCard() {
     if (!state.bars) return null;
+    const A = state.bars.archive;
     const result = el('div', { class: 'ths-sig ths-bars-note' });
     const picked = el('input', { type: 'file', accept: '.csv,.zip', multiple: true, class: 'ths-hide' });
     picked.addEventListener('change', () => act(async () => {
@@ -2056,17 +2058,27 @@
       result.textContent = out.note;
       picked.value = '';
     }));
+    const bad = A ? Object.keys(A.failed || {}).length : 0;
+    const archLine = A ? (A.running
+      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 个文件……（这一页过一会儿会自己刷新）'
+      : '每日存档：收盘后自动补到最新' + (A.at ? '（已补到 ' + A.at + (A.atTime ? ' ' + A.atTime : '') + '）' : '') +
+        (bad ? '，有 ' + bad + ' 只没补上' : '')) : '';
     return el('section', { class: 'menu-card' }, title('K线数据'),
       el('div', { class: 'ths-sig',
-        text: '历史 K 线一次取全，之后每天只补新的几根，永久留在本机 data\\bars（现在 '
+        text: '日、周、月、季、年的 K 线都从本地日线上合成；历史一次取全，之后每天自动补新的几根，永久留在本机 data\\bars（现在 '
           + state.bars.files + ' 个文件，共 ' + state.bars.mb + ' MB）。' }),
+      archLine ? el('div', { class: 'ths-sig', text: archLine }) : null,
       el('div', { class: 'ths-btns ths-even' },
         el('button', { class: 'sub-action-btn', type: 'button', onclick: () => {
           window.open(BASE + '/api/data/export');
         } }, '导出（zip）'),
-        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => picked.click() }, '导入（补齐缺失的K线）')),
+        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => picked.click() }, '导入（补齐缺失的K线）'),
+        A && !A.running ? el('button', { class: 'sub-action-btn', type: 'button', onclick: () => act(async () => {
+          const out = await api('data/archive');
+          say(out.note, 'ok');
+        }) }, bad ? '重试失败的 ' + bad + ' 只' : '立即补档') : null),
       picked, result,
-      el('div', { class: 'ths-tip', text: '导入可以选本页导出的 zip，或者名字像 sh600900.raw.csv 的 csv；只补本地缺的那几天，已有的数不动。' }));
+      el('div', { class: 'ths-tip', text: '导入可以选本页导出的 zip，或者名字像 sh600900.raw.csv 的 csv；只补本地缺的那几天，已有的数不动。补档失败会在上面报出来，点一下就重试。' }));
   }
 
   function settingsView() {

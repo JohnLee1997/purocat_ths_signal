@@ -136,6 +136,8 @@
 
 /* ---------- 六个子页按钮（KuroCat 自带的只到四格）、滑条右边的档位、表情那一行的下拉框、
    「提醒」里分钟的小步进器 ---------- */
+.ths .seg-control.seg-5 { display: grid; width: 100%; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ths .seg-control.seg-5 > .seg-btn { padding-left: 2px; padding-right: 2px; }
 .ths .seg-control.seg-6 { display: grid; width: 100%; grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .ths .seg-control.seg-6 > .seg-btn { padding-left: 2px; padding-right: 2px; }
 .ths-value { flex: 0 0 auto; padding: 1.5px 6px; border-radius: 5px; background: rgba(200, 245, 56, 0.16); color: #c8f538; font-size: 11px; font-weight: 700; white-space: nowrap; }

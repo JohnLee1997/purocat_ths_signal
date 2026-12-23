@@ -105,23 +105,43 @@ class HitTests(Base):
 
 class SeriesTests(Base):
     def test_daily_count(self):
-        self.assertEqual(screener.daily_count(self.screen()), sources.HISTORY)
+        self.assertEqual(screener.daily_count(self.screen(bars=280)), 280)   # 日线：头一回只取要的那段
+        self.assertEqual(screener.daily_count(self.screen(bars=400)), 400)
         self.assertGreater(screener.daily_count(self.screen(period="week", bars=700)), 700 * 5)
+        self.assertEqual(screener.daily_count(self.screen(period="year", bars=700)), screener.EM_MAX)   # 年线要的比东财上限还多：封顶
+        start = "2020-01-01"
+        self.assertGreater(screener.daily_count(self.screen(start=start)), 1500)   # 给了开始日期：按六年多的跨度估
+        self.assertEqual(screener.daily_count(self.screen(start="哪天")), 280)     # 日期不像话：当没给
 
     def test_window_and_bars_trim(self):
         rows = fake_daily("x")
-        fetched = [0]
-        out, _ = screener.series("sh600001", self.screen(bars=100), rows, fetched)
+        ctx = screener.RunCtx()
+        out, _ = screener.series("sh600001", self.screen(bars=100), rows, ctx)
         self.assertEqual(len(out), 100)
         self.assertEqual(out[-1].date, rows[-1].date)
-        out, _ = screener.series("sh600001", self.screen(start=rows[10].date, end=rows[50].date), rows, fetched)
+        out, _ = screener.series("sh600001", self.screen(start=rows[10].date, end=rows[50].date), rows, ctx)
         self.assertEqual([out[0].date, out[-1].date], [rows[10].date, rows[50].date])
 
     def test_week_aggregates_from_daily(self):
-        fetched = [0]
-        out, _ = screener.series("sh600001", self.screen(period="week", bars=280), fake_daily("x"), fetched)
+        ctx = screener.RunCtx()
+        out, _ = screener.series("sh600001", self.screen(period="week", bars=280), fake_daily("x"), ctx)
         self.assertLess(len(out), len(KDATA["sh600001"]))          # 合成过必然变少
         self.assertTrue(all(dt.date.fromisoformat(b.date).weekday() == 0 for b in out))   # 周线标周一
+
+    def test_quarter_and_year_aggregate_from_daily(self):
+        days = []
+        d = dt.date(2023, 12, 29)                                  # 周五：Q4 的最后一个交易日
+        while len(days) < 300:
+            if d.weekday() < 5:
+                days.append(d)
+            d += dt.timedelta(days=1)
+        daily = [Bar(x.isoformat(), 10, 10.5, 9.5, 10, 100) for x in days]
+        q = quotes.period_series(daily, "quarter")                # 合成完第一根（只有 2023 一个交易日的 Q4）会扔掉
+        self.assertEqual([b.date for b in q][:4], ["2024-01-01", "2024-04-01", "2024-07-01", "2024-10-01"])
+        y = quotes.period_series(daily, "year")
+        self.assertEqual([b.date for b in y][:2], ["2024-01-01", "2025-01-01"])
+        q1 = [b for b in daily if "2024-01-01" <= b.date < "2024-04-01"]   # 2024Q1 的交易日的量并成一根
+        self.assertEqual((q[0].open, q[0].close, q[0].volume), (10, 10, 100 * len(q1)))
 
     def test_qfq_falls_back_to_factors_when_eastmoney_is_down(self):
         def broken(symbol, count):
@@ -129,8 +149,8 @@ class SeriesTests(Base):
 
         table = {"2024-06-03": 1.0, "2025-06-01": 2.0}
         with mock.patch.object(sources, "fetch_qfq_daily", broken), \
-                mock.patch.object(quotes, "_factors", lambda symbol, now: table):
-            rows = screener._daily("sh600001", self.screen(adjust="qfq"), [0])
+                mock.patch.object(quotes, "_factors", lambda symbol, now, allow=None, force=False: table):
+            rows = screener._daily("sh600001", self.screen(adjust="qfq"), screener.RunCtx())
         raw = KDATA["sh600001"]
         self.assertAlmostEqual(rows[0].close, raw[0].close / 2)     # 2025-06-01 前的乘 1/2
         self.assertAlmostEqual(rows[-1].close, raw[-1].close)      # 之后的乘 1
@@ -255,6 +275,7 @@ class DataTests(Base):
         bars = [Bar((end - dt.timedelta(days=N - i)).isoformat(), b.open, b.high, b.low, b.close, b.volume)
                 for i, b in enumerate(base)]
         screener._save_cache(path, bars)
+        screener._asked()["sh600001"] = 400                   # 这段历史已经一次要过了：不算缺
         counts = []
 
         def qfq(symbol, count):
@@ -266,13 +287,171 @@ class DataTests(Base):
         with mock.patch.object(sources, "fetch_qfq_daily", qfq), \
                 mock.patch.object(quotes, "_expected_last", lambda n=None: "9999-01-01"), \
                 mock.patch.object(screener, "FETCH_GAP", 0):
-            out = screener._qfq("sh600001", path, screener._load_cache(path), 1800, [0])
+            out = screener._qfq("sh600001", path, screener._load_cache(path), 400, screener.RunCtx())
             self.assertLess(counts[0], 100)                                 # 增量小根数
             self.assertEqual(out[-1].close, 9)
             screener._save_cache(path, out)
-            out2 = screener._qfq("sh600001", path, screener._load_cache(path), 1800, [0])
-            self.assertEqual(counts[-1], 1800)                              # 对不上 → 整条重取
+            out2 = screener._qfq("sh600001", path, screener._load_cache(path), 400, screener.RunCtx())
+            self.assertEqual(counts[-1], 400)                               # 对不上 → 整条重取
             self.assertLess(out2[-4].close, out2[-3].close * 2 + 1)        # 换成新口径的了
+
+    def test_qfq_short_cache_refetches_full_length(self):
+        """先跑过 280 根的选股、后来改成 700 根：缓存不够长，整条重取一段更长的。"""
+        path = os.path.join(self.quotes_dir, "sz000003.qfq.csv")
+        screener._save_cache(path, fake_daily("x")[:280])
+        counts = []
+
+        def qfq(symbol, count):
+            counts.append(count)
+            return [b.scaled(1.0) for b in KDATA[symbol]]
+        with mock.patch.object(sources, "fetch_qfq_daily", qfq), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: "9999-01-01"):
+            out = screener._qfq("sz000003", path, screener._load_cache(path), 700, screener.RunCtx())
+        self.assertEqual(counts, [700])
+        self.assertEqual(len(out), N)
+
+    def test_qfq_short_stock_not_refetched_again(self):
+        """新股没几年历史、要 700 只回 500：记在 sizes.json 里，日期没过时不再为这事重取。"""
+        path = os.path.join(self.quotes_dir, "sz000003.qfq.csv")
+        counts = []
+        last = KDATA["sz000003"][-1].date
+
+        def qfq(symbol, count):
+            counts.append(count)
+            return [b.scaled(1.0) for b in KDATA[symbol]]
+        with mock.patch.object(sources, "fetch_qfq_daily", qfq), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            screener._qfq("sz000003", path, [], 700, screener.RunCtx())          # 没缓存：一次要 700
+            bars = screener._load_cache(path)
+            out = screener._qfq("sz000003", path, bars, 700, screener.RunCtx())  # 日期是新的、深度记过账：不动了
+        self.assertEqual(counts, [700])
+        self.assertIs(out, bars)
+
+    def test_qfq_without_eastmoney_depth_falls_to_history(self):
+        """东财连着不通（这一轮记死了）：要的深度按不复权兜底的 1800 根算。"""
+        def broken(symbol, count):
+            raise sources.SourceError("东财不通")
+
+        calls = []
+
+        def kline(symbol, count=1800):
+            calls.append((symbol, count))
+            return list(KDATA[symbol])
+        ctx = screener.RunCtx()
+        for _ in range(3):
+            ctx.em_fail()
+        self.assertTrue(ctx.em_dead)
+        with mock.patch.object(sources, "fetch_qfq_daily", broken), \
+                mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_factors", lambda symbol, now, allow=None, force=False: {}) as _:
+            out = screener._qfq("sh600001", self.quotes_dir + "/sh600001.qfq.csv", [], 6000, ctx)
+        self.assertEqual(min(c[1] for c in calls), min(1800, sources.HISTORY))   # 没去找 6000 根
+        self.assertEqual(len(out), N)
+
+
+class ArchiverTests(Base):
+    """每天收盘后自动把存档补到最新；失败记下来、设置页可重试。"""
+
+    def archiver(self):
+        return screener.Archiver(self.store, log=lambda text: None)
+
+    def test_fresh_cache_needs_nothing(self):
+        arch = self.archiver()
+        last = KDATA["sh000001"][-1].date                     # 把“最新一根”定在编的日线上
+        for sym in ("sh600001", "sz000003"):
+            screener._save_cache(screener._cache_path(sym, "raw"), KDATA[sym])
+        screener._save_cache(screener._cache_path("sh600001", "qfq"),
+                             [b.scaled(1.0) for b in KDATA["sh600001"]])
+        calls = []
+
+        def kline(symbol, count=1800):
+            calls.append(symbol)
+            return list(KDATA[symbol])
+        with mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+        self.assertEqual(calls, ["sh000001"])          # 只有指数那一根探路的请求
+        self.assertEqual(arch._read()["at"], last)
+        self.assertEqual(arch._read()["failed"], {})
+
+    def test_stale_cache_gets_refilled(self):
+        arch = self.archiver()
+        last = KDATA["sh000001"][-1].date
+        screener._save_cache(screener._cache_path("sh600001", "raw"), KDATA["sh600001"][:N - 40])
+        counts = []
+
+        def kline(symbol, count=1800):
+            counts.append((symbol, count))
+            if symbol == "sh000001" and count >= sources.HISTORY - 1:
+                return list(KDATA[symbol])
+            return list(KDATA[symbol]) if count >= N else list(KDATA[symbol])[-count:]
+        with mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+        mine = [c for s, c in counts if s == "sh600001"]
+        self.assertTrue(mine and mine[0] < sources.HISTORY)   # 按缺口补一小把，不是整段重取
+        bars = screener._load_cache(screener._cache_path("sh600001", "raw"))
+        self.assertEqual(bars[-1].date, last)                 # 补到最新了
+        self.assertEqual(bars[0].date, KDATA["sh600001"][0].date)   # 老的一根没丢
+        self.assertEqual(arch._read()["at"], last)
+
+    def test_widespread_failure_not_stamped(self):
+        arch = self.archiver()
+        for row in LIST[:6]:
+            screener._save_cache(screener._cache_path(row["symbol"], "raw"), fake_daily("x")[:3])
+
+        def broken(symbol, count=1800):
+            raise RuntimeError("全都不通")
+        with mock.patch.object(sources, "fetch_kline", broken), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: KDATA["sh000001"][-1].date):
+            arch.start()
+            arch._thread.join(10)
+        self.assertEqual(arch._read()["at"], "")       # 断网式失败（多半文件都失败）：不记档，下次再自动来
+
+    def test_sporadic_failure_recorded_and_retry_only_those(self):
+        arch = self.archiver()
+        screener._save_cache(screener._cache_path("sh600001", "raw"), fake_daily("x")[:3])
+        screener._save_cache(screener._cache_path("sz000003", "raw"), fake_daily("x")[:3])
+        last = KDATA["sh000001"][-1].date
+        calls, boom = [], {"sh600001"}
+
+        def kline(symbol, count=1800):
+            calls.append(symbol)
+            if symbol in boom:                                      # 头一回不通，重试就通
+                boom.discard(symbol)
+                raise RuntimeError("这只就是不通")
+            return list(KDATA[symbol])
+        with mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+            st = arch._read()
+            self.assertEqual(st["at"], last)                        # 零星失败：照常记档
+            self.assertEqual(list(st["failed"]), ["sh600001"])      # 失败的记在册
+            calls = []
+            arch.retry()                                            # 「设置」页的重试：只补失败那只
+            arch._thread.join(10)
+            self.assertEqual(calls, ["sh600001"])                   # 指数走缓存，只动了失败的那只
+            self.assertEqual(arch._read()["failed"], {})            # 这次成了：清账
+
+    def test_maybe_daily_once_a_day_and_not_live(self):
+        arch = self.archiver()
+        with mock.patch.object(quotes, "market_phase", lambda now=None: "live"):
+            arch.maybe_daily()
+        self.assertIsNone(arch._thread)                # 盘中不动
+        arch._write({"at": quotes._expected_last(dt.datetime.now()), "atTime": "", "total": 0, "failed": {}})
+        with mock.patch.object(quotes, "market_phase", lambda now=None: "closed"):
+            arch.maybe_daily()
+        self.assertIsNone(arch._thread)                # 今天已经补过：不重复
+        with mock.patch.object(quotes, "market_phase", lambda now=None: "closed"), \
+                mock.patch.object(sources, "fetch_kline", self.fake_kline):
+            screener._save_cache(screener._cache_path("sh600001", "raw"), fake_daily("x")[:5])
+            arch._write({"at": "2000-01-01", "atTime": "", "total": 0, "failed": {}})
+            arch.maybe_daily()
+            self.assertIsNotNone(arch._thread)
+            arch._thread.join(10)
 
 
 class ApiTests(Base):
@@ -307,6 +486,8 @@ class ApiTests(Base):
     def test_save_validate_and_state(self):
         self.ok("/api/screen/save", {"name": "布林", "source": JUMP, "period": "day", "adjust": "qfq",
                                      "bars": 400, "exclude": ["ST"]})
+        self.ok("/api/screen/save", {"name": "季线版", "source": JUMP, "period": "quarter", "adjust": "none",
+                                     "bars": 280})
         data = self.get("/api/state")
         scr = [d for d in data["screens"]["defs"] if d["name"] == "布林"][0]
         self.assertEqual((scr["adjust"], scr["bars"], scr["signals"]), ("qfq", 400, ["XG"]))
@@ -379,6 +560,23 @@ class ApiTests(Base):
         self.assertEqual(data["added"], 2)
         bad = self.call("POST", "/api/data/import", {"files": [{"name": "随便.csv", "text": "x"}]})
         self.assertFalse(bad["ok"])
+
+    def test_archive_state_and_retry_route(self):
+        data = self.get("/api/state")
+        self.assertIn("archive", data["bars"])                    # 存档状态跟着 bars 一起给设置页
+        started = []
+
+        class Stub:
+            def status(self):
+                return {"at": "2026-12-22", "atTime": "15:20", "total": 7,
+                        "failed": {"sh600001": "没取到"}, "running": False, "done": 7}
+
+            def start(self, only=None):
+                started.append(only)
+        self.ui.archive = Stub()
+        out = self.ok("/api/data/archive", {})
+        self.assertIn("重试 1 只", out["note"])                   # 有失败的：先只重试失败的
+        self.assertEqual(started, [["sh600001"]])
 
 
 if __name__ == "__main__":

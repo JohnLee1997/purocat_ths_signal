@@ -33,6 +33,7 @@ import narrative
 import periods
 import quotes
 import rules
+import screener
 import schedule
 import sources
 from bars import Quote, is_index
@@ -59,6 +60,7 @@ def step(value, steps, fallback):
 class Monitor:
     def __init__(self, store, cfg, dry_run=False, log=print):
         self.store, self.cfg, self.dry_run, self.log = store, cfg, dry_run, log
+        self.archive = screener.Archiver(store, log=log)     # 每天收盘后把 data/bars 的 K 线存档补到最新
         self.listeners = {}
         saved, saved_at = self._load_quotes()
         self.last_quotes = saved           # 代码 → quotes.Quote（多带上证指数，播报里说大盘用）；重启时先带着上次存的那批
@@ -1126,6 +1128,11 @@ class Monitor:
                             kind, now)
                 self._chat_at = time.time()
                 self._fired.add((today, kind))
+                if kind == "post":                            # 收盘了：把本机的 K 线存档自动补到最新
+                    try:
+                        self.archive.maybe_daily(now)
+                    except Exception as e:  # noqa: BLE001 - 补档失败不碍着复盘
+                        self.log("K 线存档没补上：%s" % e)
         finally:
             self._keep_data_time()
             self.log("%s：这一轮取数用了 %d 个请求" % (name, sources.used() - began))

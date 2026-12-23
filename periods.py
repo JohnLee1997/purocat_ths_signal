@@ -9,7 +9,7 @@ import datetime as dt
 
 PERIODS = (("day", "日线"), ("week", "周线"), ("month", "月线"))     # 从细到粗
 LABEL = dict(PERIODS)
-MARK = {"day": "日", "week": "周", "month": "月"}                    # “5 周内”“金叉（周）”里的那个字
+MARK = {"day": "日", "week": "周", "month": "月", "quarter": "季", "year": "年"}   # “5 周内”“金叉（周）”里的那个字
 ALL = tuple(p for p, _ in PERIODS)
 DEFAULT_MODE = "short"
 CLOSE_TIME = dt.time(15, 5)       # 15:00 收市，留几分钟给数据源落地。日线那边的 quotes.bar_forming 用的也是它
@@ -67,13 +67,18 @@ def scope(used):
 
 
 def pid(date, period="day"):
-    """一个交易日属于哪一周、哪一月：拿那一周的周一、那一个月的 1 号当这一根 K 线的记号。日线原样。
+    """一个交易日属于哪一周、哪一月、哪一季、哪一年：拿那一周的周一、那一个月的 1 号、
+    那个季度的头一个月 1 号、1 月 1 号当这一根 K 线的记号。日线原样。
     接口的周线、月线是按最后一个交易日标日期的（周五、月底），统一改成这个记号，日线合出来的才和它对得上。"""
     if period == "day":
         return date
     day = dt.date.fromisoformat(date)
     if period == "week":
         day -= dt.timedelta(days=day.weekday())
+    elif period == "quarter":
+        day = day.replace(day=1, month=(day.month - 1) // 3 * 3 + 1)
+    elif period == "year":
+        day = day.replace(day=1, month=1)
     else:
         day = day.replace(day=1)
     return day.isoformat()

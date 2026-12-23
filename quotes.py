@@ -304,9 +304,11 @@ def _history(symbol, now):
     return bars
 
 
-def _factors(symbol, now):
+def _factors(symbol, now, allow=None, force=False):
     """{除权日: 从这一天起通用的累计因子}。缓存在 data/bars/<代码>.factors.json，FACTOR_DAYS 天刷新一次，一天最多试一次；
-    跟日线一样只在取数的时候才联网。取不到、又没有缓存的返回 None（先按不复权算，状态行会说一声）；取到了但一只没除权过的，是空表。"""
+    跟日线一样只在取数的时候才联网（allow=True 是选股那一路：用户点了那一下就是要取数，不走闸门）；
+    force 是前复权对不上口径了（除过权），别管缓存几天，现在就刷新。
+    取不到、又没有缓存的返回 None（先按不复权算，状态行会说一声）；取到了但一只没除权过的，是空表。"""
     path, today = _factor_path(symbol), now.strftime("%Y-%m-%d")
     saved = _load_json(path)
     saved = saved if isinstance(saved, dict) and isinstance(saved.get("table"), list) else None
@@ -314,7 +316,8 @@ def _factors(symbol, now):
         age = (now.date() - dt.date.fromisoformat(saved["at"])).days
     except (TypeError, KeyError, ValueError):
         age = FACTOR_DAYS
-    if age >= FACTOR_DAYS and _tried.get(symbol) != today and fetch_allowed(symbol):
+    if (force or age >= FACTOR_DAYS) and _tried.get(symbol) != today and (
+            allow if allow is not None else fetch_allowed(symbol)):
         _tried[symbol] = today
         try:
             saved = {"at": today, "table": sources.fetch_factors(symbol)}
@@ -476,7 +479,8 @@ def get_minute(symbol, now=None, max_age=MINUTE_FRESH, fetch=True, permit=False)
 # ---------- 周线、月线：从日线合成 ----------
 
 def aggregate(daily, period):
-    """把日线合成周线、月线：开取第一根、高取最高、低取最低、收取最后一根、成交量相加。日期用周一、1 号。"""
+    """把日线合成周线、月线、季线、年线：开取第一根、高取最高、低取最低、收取最后一根、成交量相加。
+    日期用周一、1 号、季度头一个月的 1 号、1 月 1 号（见 periods.pid）。"""
     out = []
     for bar in daily:
         key = periods.pid(bar.date, period)
@@ -490,7 +494,7 @@ def aggregate(daily, period):
 
 
 def period_series(daily, period):
-    """日线合成的周线、月线。合出来的第一根往往只有半周、半个月，不要。"""
+    """日线合成的周线、月线、季线、年线。合出来的第一根往往只有半周、半个月，不要。"""
     agg = aggregate(daily, period)
     return agg[1:] if len(agg) > 1 else agg
 

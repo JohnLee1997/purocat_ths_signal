@@ -323,6 +323,10 @@ class PetApp:
             self.web.autostart.connect(set_autostart)
             self.web.quit_app.connect(self.quit)
             self.web.holdings_now.connect(self.say_holdings)
+            try:                                        # 昨天收盘后没开机：现在把本机的 K 线存档补到最新
+                self.monitor.archive.maybe_daily()      # （盘中会等收盘再补；今天的已经齐了就不动）
+            except Exception as e:  # noqa: BLE001
+                log("K 线存档没启动：%s" % e)
         if not demo:
             state = kurocat.health()
             pet_text = "（KuroCat %s%s）" % (state["version"], "，带「股票」页签" if kurocat.has_tab(state) else "") \

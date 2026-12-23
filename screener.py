@@ -3,19 +3,24 @@
 
 和盯盘（monitor.py）完全分开：点了「选股」才开始，自己的后台线程、自己的进度，不动 quotes 的取数闸门
 （用户点这一下就是"现在要取数"）。清单和前复权日线直连东财（fetch_stock_list / fetch_qfq_daily）；
-不复权日线走 sources 的轮动，但读写和小猫共用的 data/bars/<代码>.raw.csv 缓存——自选里已经取过的直接用。
+东财被拦（这台机器上时好时坏）就兜底「不复权日线 + 新浪因子表自己乘」。不复权日线走 sources 的轮动，
+但读写和小猫共用的 data/bars/<代码>.raw.csv 缓存——自选里已经取过的直接用。
+
+快：二十个线程一起取数（腾讯、新浪各吃得住这个并发，实测全市场冷扫一分钟级）；头一回只取这个选股
+要用的那一段（日线 280/400/700 根，不是整段历史），之后全在缓存里，每天 Archiver 自动补几根，
+再跑就是秒级。
 
 命中怎么算（和通达信选股一个意思）：在时间段的最后一根 K 线上条件成立。公式是裸表达式就算它；
 有几行布尔输出（比较、CROSS 这类）就得同时成立。「区间内出现过」公式里自己写 EXIST(...,N)。
 
-前复权的取法：先东财 fqt=1 一次到位；东财不通再兜底「不复权日线 + 新浪因子表自己乘」。
-股票清单缓存在 data/stocklist.json，一天一份；命中股票展示的现价、今日涨跌就是清单里带的，不多花一个请求。"""
+周期：日、周、月、季、年。后四种都从日线合成——日线存档补到最新，它们自然就是最新的。"""
 import datetime as dt
 import json
 import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import indicators
 import periods
@@ -24,21 +29,32 @@ import sources
 from bars import Bar, is_index
 from formula_lang import Bars
 
-FETCH_GAP = 0.1          # 每取完一只歇这么久：全市场五千多只，别把源打出火气（也连累盯盘）
-ROWS_SHOWN = 10          # 页面上最多列几只
-PERIODS = {"day": "日线", "week": "周线", "month": "月线"}
+FETCH_GAP = 0.0           # 单个请求之间不另歇：并发数（WORKERS）本身就是节流
+WORKERS = 24              # 一起取数的线程数：实测腾讯 ~110 只/秒、新浪 ~90，24 并发稳
+ARCHIVE_WORKERS = 10      # 每天补档不用那么急，慢点儿来
+ROWS_SHOWN = 10           # 页面上最多列几只
+PERIODS = {"day": "日线", "week": "周线", "month": "月线", "quarter": "季线", "year": "年线"}
 ADJUSTS = {"qfq": "前复权", "none": "不复权"}
 BAR_CHOICES = (280, 400, 700)
-EM_MAX = 6000            # 东财一次最多要这么多根日线（周线 700 根要 ×5，月线 ×22）
-WEEK_X, MONTH_X = 5.3, 22.5   # 合成周线、月线时一根要摊多少根日线（多留一点零头）
+EM_MAX = 6000             # 东财一次最多要这么多根日线（年线 700 根要 ×245，只能拿到多少算多少）
+PERIOD_X = {"week": 5.3, "month": 22.5, "quarter": 68.0, "year": 245.0}   # 一根要摊多少根日线（多留零头）
 
 
 def daily_count(screen):
-    """要合成出 bars 根周线/月线，得先有多少根日线。日线就按平时的 1800 根。"""
+    """这个选股要备多少根日线。给了开始日期就按日子跨度估（日历天打七二折≈交易日）；
+    没给就按根数：日线直接是要的根数（头一回只取这一段，不是整段历史），周以上按一根摊多少根日线。"""
+    start, end = screen.get("start") or "", screen.get("end") or ""
+    if start:
+        try:
+            last = dt.date.fromisoformat(end) if end else dt.date.today()
+            span = (last - dt.date.fromisoformat(start)).days
+        except ValueError:
+            span = None
+        if span is not None and span >= 0:
+            return min(EM_MAX, int(span * 0.72) + 40)
     if screen["period"] == "day":
-        return sources.HISTORY
-    per = WEEK_X if screen["period"] == "week" else MONTH_X
-    return min(EM_MAX, int(screen["bars"] * per) + 30)
+        return int(screen["bars"])
+    return min(EM_MAX, int(screen["bars"] * PERIOD_X.get(screen["period"], 1.0)) + 30)
 
 
 def stock_list(store, refresh=False):
@@ -69,7 +85,7 @@ def _cache_path(symbol, kind):
 
 def _save_cache(path, bars):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())      # 临时文件带上线程号：同一个文件两个线程同时写也不抢
     with open(tmp, "w", encoding="utf-8") as f:
         for b in bars:
             f.write("%s,%g,%g,%g,%g,%g\n" % (b.date, b.open, b.high, b.low, b.close, b.volume))
@@ -90,57 +106,144 @@ def _load_cache(path):
     return out
 
 
-def _fresh_enough(bars, count):
-    return len(bars) >= min(count, 320)      # 新股没几年历史，只要不是空壳就算够用
+# 「一次要过 N 根、它只给得出这么多」的记账：新股没几年历史，要 1800 只回 500，
+# 记下来就不再为这事一遍遍重取。存在缓存目录的 sizes.json，一轮跑完落盘。
+_asked_lock = threading.RLock()      # 可重入：_note_asked / flush_asked 拿着锁调 _asked()
+_asked_state = [None, {}]
 
 
-def _qfq(symbol, path, bars, count, fetched):
-    """前复权日线：头一回取一大段，之后只补新缺的几天。除权以后整条前复权序列会跟着变——
-    补的时候对一遍重叠那几天的收盘价，对不上（说明除过权了）就把整条重取，别把两套口径拼在一起。"""
+def _asked():
+    with _asked_lock:
+        if _asked_state[0] != quotes.CACHE_DIR:
+            data = {}
+            try:
+                with open(os.path.join(quotes.CACHE_DIR, "sizes.json"), encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = {str(k): int(v) for k, v in loaded.items()}
+            except (OSError, ValueError, TypeError):
+                pass
+            _asked_state[:] = [quotes.CACHE_DIR, data]
+        return _asked_state[1]
+
+
+def _note_asked(symbol, count):
+    with _asked_lock:
+        book = _asked()
+        if book.get(symbol, 0) < count:
+            book[symbol] = count
+
+
+def flush_asked():
+    """把 sizes.json 写盘（一轮选股 / 补档结束的时候叫一回）。"""
+    with _asked_lock:
+        if not _asked_state[0]:
+            return
+        os.makedirs(quotes.CACHE_DIR, exist_ok=True)
+        tmp = os.path.join(quotes.CACHE_DIR, "sizes.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_asked_state[1], f)
+        os.replace(tmp, os.path.join(quotes.CACHE_DIR, "sizes.json"))
+
+
+class RunCtx:
+    """一轮取数的公共账本：取了几次数、东财还信不信（连着几次不通，这一轮不再试它）、
+    没有东财时按多深的历史算够（兜底的不复权日线最多 1800 根）。多个线程共用，改的时候锁着。"""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.fetched = 0
+        self.em_bad = 0
+        self.em_dead = False
+        self.depth = EM_MAX
+
+    def em_fail(self):
+        with self.lock:
+            self.em_bad += 1
+            if not self.em_dead and self.em_bad >= 3:
+                self.em_dead = True
+                self.depth = sources.HISTORY
+
+    def one_fetch(self):
+        with self.lock:
+            self.fetched += 1
+
+
+def _raw(symbol, count, ctx=None):
+    """不复权日线：和小猫共用的 raw.csv 缓存。日期旧了补几根新的；要的根数比缓存深
+    （先跑过 400 根的选股、后来改成 700 根）就整条重取一段更长的——一次要过了、它只给得出这么多
+    （新股没几年历史）的，记在 sizes.json 里，以后不再为这事重取。"""
+    path = _cache_path(symbol, "raw")
+    bars = _load_cache(path)
     now = dt.datetime.now()
-    if bars and bars[-1].date >= quotes._expected_last(now):
-        return bars                                   # 已经到最新一根了
-    try:
-        if not bars:
-            bars = sources.fetch_qfq_daily(symbol, count)
-        else:
-            fresh = sources.fetch_qfq_daily(symbol, quotes._refill_count(bars, now))
-            mine = {b.date: b.close for b in bars}
-            drift = any(abs(mine[b.date] - b.close) > 1e-6 for b in fresh if b.date in mine)
-            bars = sources.fetch_qfq_daily(symbol, count) if drift else quotes.merge_bars(bars, fresh)
-    except Exception:  # noqa: BLE001 - 东财不通：不复权日线 + 因子表自己乘
-        raw = _raw(symbol, min(count, sources.HISTORY), fetched)
-        bars = quotes._adjust(raw, quotes._factors(symbol, now) or {}, "qfq")
+    want = min(count, sources.HISTORY)
+    asked = _asked().get(symbol, 0)
+    if bars and bars[-1].date >= quotes._expected_last(now) and (len(bars) >= want or asked >= want):
+        return bars
+    if not bars:
+        bars = sources.fetch_kline(symbol, want)
+        _note_asked(symbol, want)
+    else:
+        bars = quotes.merge_bars(bars, sources.fetch_kline(symbol, quotes._refill_count(bars, now)))
+        if len(bars) < want and asked < want:               # 补完还是不够长：整条要一次更长的
+            bars = quotes.merge_bars(bars, sources.fetch_kline(symbol, want))
+            _note_asked(symbol, want)
     _save_cache(path, bars)
-    fetched[0] += 1
+    if ctx:
+        ctx.one_fetch()
+        time.sleep(FETCH_GAP)
+    return bars
+
+
+def _qfq(symbol, path, bars, count, ctx):
+    """前复权日线（自己的 qfq.csv 缓存）。东财 fqt=1 一次到位，首选；它不通就兜底
+    「不复权日线 + 新浪因子自己乘」。除权以后整条前复权序列都会变——补的时候对一遍重叠那几天的
+    收盘价，对不上（除过权了）就把整条重取，别把两套口径拼在一起。缓存比要的短
+    （先跑过 400 根、后来改 700 根）也算缺，整条重取。"""
+    now = dt.datetime.now()
+    want = min(count, ctx.depth)          # 东财不通时兜底最多也就不复权那 1800 根
+    asked = _asked().get(symbol, 0)
+    fresh = bool(bars) and bars[-1].date >= quotes._expected_last(now)
+    if fresh and (len(bars) >= want or asked >= want):
+        return bars
+    full = not bars or (len(bars) < want and asked < want)
+    drift = False
+    try:
+        if ctx.em_dead:
+            raise sources.SourceError("东财这一轮已经不通了")
+        if full:
+            bars = sources.fetch_qfq_daily(symbol, want)
+        else:
+            fresh_bars = sources.fetch_qfq_daily(symbol, quotes._refill_count(bars, now))
+            mine = {b.date: b.close for b in bars}
+            drift = any(abs(mine[b.date] - b.close) > 1e-6 for b in fresh_bars if b.date in mine)
+            bars = sources.fetch_qfq_daily(symbol, want) if drift else quotes.merge_bars(bars, fresh_bars)
+        _note_asked(symbol, want)
+    except Exception:  # noqa: BLE001 - 东财不通：不复权日线 + 因子表自己乘
+        ctx.em_fail()
+        raw = _raw(symbol, want, None)
+        if raw:
+            table = quotes._factors(symbol, now, allow=True, force=drift or full)
+            made = quotes._adjust(raw, table or {}, "qfq")
+            if made:
+                bars = made
+    _save_cache(path, bars)
+    ctx.one_fetch()
     time.sleep(FETCH_GAP)
     return bars
 
 
-def _daily(symbol, screen, fetched):
+def _daily(symbol, screen, ctx):
     """这只按选股的定义要的那份日线（还没合成周期）。qfq 和不复权各走各的缓存。"""
     count = daily_count(screen)
     if screen["adjust"] == "qfq" and not is_index(symbol):
-        return _qfq(symbol, _cache_path(symbol, "qfq"), _load_cache(_cache_path(symbol, "qfq")), count, fetched)
-    return _raw(symbol, min(count, sources.HISTORY) if screen["adjust"] == "none" else count, fetched)
+        return _qfq(symbol, _cache_path(symbol, "qfq"), _load_cache(_cache_path(symbol, "qfq")), count, ctx)
+    return _raw(symbol, count, ctx)
 
 
-def _raw(symbol, count, fetched):
-    """不复权日线：和小猫共用的 raw.csv 缓存，没有才去取（走轮动）。"""
-    path = _cache_path(symbol, "raw")
-    bars = _load_cache(path)
-    if _fresh_enough(bars, count):
-        return bars
-    bars = sources.fetch_kline(symbol, count)
-    _save_cache(path, bars)
-    fetched[0] += 1
-    time.sleep(FETCH_GAP)
-    return bars
-
-
-def series(symbol, screen, index_daily, fetched):
+def series(symbol, screen, index_daily, ctx):
     """按定义把一只的 K 线备好：合成周期、卡时间段、留最后 N 根。返回 (日线列表, 大盘对齐用的那份)。"""
-    daily = _daily(symbol, screen, fetched)
+    daily = _daily(symbol, screen, ctx)
     rows = quotes.period_series(daily, screen["period"]) if screen["period"] != "day" else list(daily)
     start, end = screen.get("start") or "", screen.get("end") or ""
     if start:
@@ -188,9 +291,9 @@ def check_definition(name, source, library):
         raise ValueError(NO_COND)
 
 
-def evaluate(symbol, screen, library, index_daily, fetched):
+def evaluate(symbol, screen, library, index_daily, ctx):
     """对一只跑一遍选股公式。返回 (命中没有, 结果, 用于展示的K线)。"""
-    rows, index_rows = series(symbol, screen, index_daily, fetched)
+    rows, index_rows = series(symbol, screen, index_daily, ctx)
     fbars = Bars.from_rows(rows, index_rows=index_rows)
     ev = indicators.Evaluator(library, fbars)
     program = indicators.compile_source(screen["name"], screen["source"])
@@ -214,9 +317,9 @@ def test_screen(store, name, symbol):
         raise ValueError("没有叫「%s」的选股。" % name)
     if not isinstance(symbol, str) or len(symbol) != 8 or symbol[:2] not in ("sh", "sz") or not symbol[2:].isdigit():
         raise ValueError("代码要像 sh600900 这样的。")
-    fetched = [0]
-    index_daily = _raw("sh000001", sources.HISTORY, fetched)
-    hit, result, rows = evaluate(symbol, scr, store.library(), index_daily, fetched)
+    ctx = RunCtx()
+    index_daily = _raw("sh000001", sources.HISTORY, ctx)
+    hit, result, rows = evaluate(symbol, scr, store.library(), index_daily, ctx)
     outputs = []
     for key, values in result.outputs.items():
         v = values[-1] if len(values) else float("nan")
@@ -228,7 +331,8 @@ def test_screen(store, name, symbol):
 
 
 class Runner:
-    """一次只跑一个选股任务。进度随时能被页面问走（status），跑完把结果记在这个选股名下。"""
+    """一次只跑一个选股任务。二十个线程一起取数一起算，进度随时能被页面问走（status），
+    跑完把结果记在这个选股名下。"""
 
     def __init__(self, store, log=None):
         self.store = store
@@ -278,30 +382,175 @@ class Runner:
         cands = [r for r in rows_all
                  if not (("ST" in exclude and "ST" in r["name"].upper()) or ("自选" in exclude and r["symbol"] in watching))]
         library = self.store.library()
+        ctx = RunCtx()
+        if cands and scr["adjust"] == "qfq":
+            try:                                 # 东财先探一下：不通马上记死，别让五千只挨个白等它一次
+                sources.fetch_qfq_daily(cands[0]["symbol"], 5)
+            except Exception:  # noqa: BLE001
+                ctx.em_fail()
+                ctx.em_fail()
+                ctx.em_fail()
         index_daily = None
-        hits, failed, fetched = [], 0, [0]
         try:
-            index_daily = _raw("sh000001", sources.HISTORY, fetched)
+            index_daily = _raw("sh000001", sources.HISTORY, ctx)
         except Exception:  # noqa: BLE001 - 大盘的都取不到，公式里 INDEXC 一类用不了就 NaN
             index_daily = []
-        for i, row in enumerate(cands):
+        index_daily = index_daily or []
+        hits, box, lock = [], {"done": 0, "failed": 0}, threading.Lock()
+
+        def job(row):
             if self._stop.is_set():
-                break
-            self.progress = {"running": True, "name": name, "done": i, "total": len(cands),
-                             "hits": len(hits), "failed": failed}
+                return
             try:
-                hit, _, _ = evaluate(row["symbol"], scr, library, index_daily, fetched)
+                hit, _, _ = evaluate(row["symbol"], scr, library, index_daily, ctx)
             except Exception:  # noqa: BLE001 - 单只不行（停牌太久、新股没K线、公式里某函数吃不下）：跳过
-                failed += 1
-                continue
-            if hit:
-                hits.append(row)
+                hit = None
+            with lock:
+                box["done"] += 1
+                if hit:
+                    hits.append(row)
+                else:
+                    box["failed"] += 0 if hit is not None else 1
+                self.progress = {"running": True, "name": name, "done": box["done"], "total": len(cands),
+                                 "hits": len(hits), "failed": box["failed"]}
+
+        try:
+            with ThreadPoolExecutor(WORKERS) as ex:
+                list(ex.map(job, cands))
+        finally:
+            flush_asked()
         hits.sort(key=lambda r: (r["pct"] is None, -(r["pct"] or 0)))
         last = {"at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "total": len(cands), "hits": len(hits),
-                "failed": failed, "cancelled": self._stop.is_set(),
+                "failed": box["failed"], "cancelled": self._stop.is_set(),
                 "rows": [{k: r[k] for k in ("symbol", "name", "price", "pct")} for r in hits[:ROWS_SHOWN]]}
         self.store.save_screen_last(name, last)
         self.progress = {"running": False, "name": name, "done": len(cands), "total": len(cands),
-                         "hits": len(hits), "failed": failed}
+                         "hits": len(hits), "failed": box["failed"]}
         self.log("选股「%s」跑完：命中 %d 只（取数 %d 次，失败 %d 只）%s"
-                 % (name, len(hits), fetched[0], failed, "，中途取消" if last["cancelled"] else ""))
+                 % (name, len(hits), ctx.fetched, box["failed"], "，中途取消" if last["cancelled"] else ""))
+
+
+class Archiver:
+    """每天把 data/bars 里攒的 K 线存档补到最新（收盘后自动来一回；那会儿没开机，下次启动再补）。
+    周线、月线、季线、年线都从日线合成，日线补好了它们自然就是新的。哪只补不上记在
+    data/bars-archive.json，「设置」页看得见，点一下就只重试那几只。"""
+
+    def __init__(self, store, log=None):
+        self.store = store
+        self.log = log or (lambda text: None)
+        self.path = os.path.join(store.root, "bars-archive.json")
+        self._thread = None
+        self._lock = threading.Lock()
+        self.progress = {}
+
+    def _read(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {"at": str(data.get("at", "")), "atTime": str(data.get("atTime", "")),
+                        "total": int(data.get("total", 0)), "failed": {str(k): str(v) for k, v in (data.get("failed") or {}).items()}}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {"at": "", "atTime": "", "total": 0, "failed": {}}
+
+    def _write(self, st):
+        tmp = self.path + ".tmp"
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    def status(self):
+        st = self._read()
+        st["running"] = bool(self._thread and self._thread.is_alive())
+        st["done"] = self.progress.get("done", st["total"] if not st["running"] else 0)
+        return st
+
+    def maybe_daily(self, now=None):
+        """一天一回：不是盘中、还欠着最新一根没补，就补。今天的存档已经齐了就什么都不做。"""
+        now = now or dt.datetime.now()
+        if quotes.market_phase(now) == "live":
+            return
+        if self._thread and self._thread.is_alive():
+            return
+        if self._read()["at"] == quotes._expected_last(now):
+            return
+        self.start()
+
+    def start(self, only=None):
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                raise ValueError("正在补档呢，等它跑完再看。")
+            self.progress = {"done": 0}
+            self._thread = threading.Thread(target=self._work, args=(only,), daemon=True, name="bars-archive")
+            self._thread.start()
+
+    def retry(self):
+        """「设置」页那颗按钮：有失败的先只补失败的，没有就整份补到最新。"""
+        self.start(sorted(self._read()["failed"]) or None)
+
+    def _work(self, only):
+        try:
+            files = sorted(fn for fn in os.listdir(quotes.CACHE_DIR) if fn.endswith((".raw.csv", ".qfq.csv")))
+        except OSError:
+            files = []
+        if only is not None:
+            want = {"%s.raw.csv" % s for s in only} | {"%s.qfq.csv" % s for s in only}
+            files = [fn for fn in files if fn in want]
+        ctx = RunCtx()
+        expect = quotes._expected_last(dt.datetime.now())
+        if not files:
+            self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                         "total": 0, "failed": {}})
+            self.progress = {"done": 0}
+            return
+        try:
+            index = _raw("sh000001", sources.HISTORY, ctx)
+        except Exception:  # noqa: BLE001
+            index = []
+        if index and index[-1].date < expect:
+            self.log("K 线存档：指数最新一根还是 %s，今天（%s）不用补。" % (index[-1].date, expect))
+            self.progress = {"done": 0}
+            return                                    # 休市：不记档，下次触发再查（也就一个指数请求）
+        # 按代码分组、一组一个活：先 raw 后 qfq——qfq 走兜底时要的正是刚补好的不复权日线，
+        # 同一只的两份也不会两个线程同时写一个文件
+        by_sym = {}
+        for fn in files:
+            symbol = fn.rsplit(".", 2)[0]
+            by_sym.setdefault(symbol, []).append(fn.rsplit(".", 2)[1])
+        for kinds in by_sym.values():
+            kinds.sort(key=lambda k: 0 if k == "raw" else 1)
+        failed, box, lock = {}, {"done": 0}, threading.Lock()
+
+        def job(item):
+            symbol, kinds = item
+            try:
+                for kind in kinds:
+                    path = os.path.join(quotes.CACHE_DIR, "%s.%s.csv" % (symbol, kind))
+                    bars = _load_cache(path)
+                    if kind == "qfq":
+                        _qfq(symbol, path, bars, len(bars) or sources.HISTORY, ctx)
+                    else:
+                        _raw(symbol, len(bars) or sources.HISTORY, ctx)
+            except Exception as e:  # noqa: BLE001 - 这只补不上：记下来给「设置」页
+                with lock:
+                    failed[symbol] = str(e).split("（")[0][:60]
+            with lock:
+                box["done"] += 1
+                self.progress = {"done": box["done"]}
+
+        try:
+            with ThreadPoolExecutor(ARCHIVE_WORKERS) as ex:
+                list(ex.map(job, sorted(by_sym.items())))
+        finally:
+            flush_asked()
+        # 大面积失败（断网）：不记档，下次触发重来；零星失败记档，留着「重试」
+        if failed and len(failed) > max(3, len(files) // 3):
+            self.log("K 线存档：%d/%d 个文件没补上，多半是网络的事，下次再自动试。" % (len(failed), len(files)))
+            self.progress = {"done": 0}
+            return
+        self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                     "total": len(files), "failed": failed})
+        self.log("K 线存档补到 %s：%d 个文件%s。" % (expect, len(files),
+                 "，%d 只没补上（设置页可重试）" % len(failed) if failed else ""))

@@ -102,6 +102,7 @@ class WebUI(QObject):
         self.ai = ai                                          # AI 解读（ai.Assistant）；演示模式没有，页面上就不画那张卡片
         self.portfolio = portfolio                            # 模拟持仓（portfolio.Portfolio）；演示模式没有，自选页上就不画那个板块
         self.screen = screener.Runner(store, log=log)         # 选股：自己的后台线程，一次跑一个
+        self.archive = getattr(monitor, "archive", None) or screener.Archiver(store, log=log)   # 每天自动补 K 线存档
         self.lock = threading.RLock()    # store 的读改写没有锁，网页这条线上的都串起来
         self._focus_at = 0.0
         self._classifying, self._classified_at = False, 0.0
@@ -1014,9 +1015,9 @@ class WebUI(QObject):
         self.quit_app.emit()
         return {}
 
-    # ---------- K 线数据：一次取全、永久增量；导出 / 导入补齐 ----------
+    # ---------- K 线数据：一次取全、永久增量；每天自动补档；导出 / 导入补齐 ----------
     def bars_state(self):
-        """「设置」页那一行：本地攒了多少个 K 线缓存文件、一共多大。"""
+        """「设置」页那一行：本地攒了多少个 K 线缓存文件、一共多大，每天自动补档补到哪天了。"""
         files, total = 0, 0
         try:
             for fn in os.listdir(quotes.CACHE_DIR):
@@ -1025,7 +1026,21 @@ class WebUI(QObject):
                     total += os.path.getsize(os.path.join(quotes.CACHE_DIR, fn))
         except OSError:
             pass
-        return {"files": files, "mb": round(total / 1e6, 1)}
+        out = {"files": files, "mb": round(total / 1e6, 1)}
+        try:
+            out["archive"] = self.archive.status()
+        except Exception:  # noqa: BLE001 - 状态拿不到也不挡着这一页
+            pass
+        return out
+
+    def archive_bars(self):
+        """「设置」页的补档按钮：有失败的先只重试那几只，没有就整份补到最新（每天收盘后也会自动做）。"""
+        st = self.archive.status()
+        if st["running"]:
+            raise ValueError("正在补档呢，过一会儿再来看。")
+        self.archive.start(sorted(st["failed"]) or None)
+        return {"note": ("重试 %d 只没补上的……过一会儿刷新这一页看结果。" % len(st["failed"])) if st["failed"]
+                else "开始把存档补到最新……过一会儿刷新这一页看结果。"}
 
     def export_bars(self):
         """把 data/bars 里的 K 线缓存（不复权 raw、前复权 qfq 的 csv）和当天的全 A 清单打成一个 zip。"""
@@ -1276,6 +1291,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.test_screen(data.get("name"), data.get("symbol")))
         if path == "/api/data/import":                   # K 线导入补齐（设置页「K线数据」）
             return self._run(lambda: owner.import_bars(data))
+        if path == "/api/data/archive":                  # K 线存档：重试失败的 / 立即补到最新
+            return self._run(lambda: owner.archive_bars())
         if path == "/api/trial/indicator":
             return self._run(lambda: owner.trial_indicator(str(data.get("name", "")), str(data.get("symbol", ""))))
         if path == "/api/expr":

@@ -50,9 +50,9 @@ SAME = {("tencent", "quotes"): ("/q=", ("https://qt.gtimg.cn", "https://web.sqt.
         ("tencent", "minute"): ("/appstock/app/", ("https://web.ifzq.gtimg.cn", "https://ifzq.gtimg.cn",
                                                    "https://proxy.finance.qq.com/ifzqgtimg"))}
 FACTOR_URL = "https://finance.sina.com.cn/realstock/company/%s/hfq.js"
-# 选股用的两个口子也只有东财给：全部沪深 A 股的清单（一次 100 只，翻页取完），和前复权日线
-# （fqt=1 直接给乘好的，不用再配因子表；历史够长，周线月线选股要几千根也拿得出）
-LIST_URL = ("https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz=100&po=1&np=1&fltt=2&invt=2"
+# 选股用的两个口子也只有东财给：全部沪深 A 股的清单（先试一整页拿全，不行就 100 只一页翻），
+# 和前复权日线（fqt=1 直接给乘好的，不用再配因子表；历史够长，周线月线选股要几千根也拿得出）
+LIST_URL = ("https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz={pz}&po=1&np=1&fltt=2&invt=2"
             "&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f2,f3,f12,f13,f14")
 QFQ_URL = ("https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}&fields1=f1,f2,f3"
            "&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&beg=0&end=20500101&lmt={count}")
@@ -682,32 +682,20 @@ def fetch_stock_list():
 
 
 def _eastmoney_stock_list():
-    rows, page = [], 1
     referer, encoding = STYLE["eastmoney"]
+    try:                             # 先试一整页拿全（pz 给大点它也认）：成了就一个请求完事
+        rows, total = _eastmoney_list_page(1, 6000, referer, encoding)
+        if rows and len(rows) >= total:
+            return rows
+    except Exception:  # noqa: BLE001 - 一整页不行（被拦 / 它不给）：回到一百只一百只翻页
+        pass
+    rows, page = [], 1
     while page <= 80:
-        text = ""
-        for attempt in (1, 2):                  # 偶发断连：歇半秒再试一回
-            try:
-                text = _send(_fill(LIST_URL, page=page), referer, encoding)
-                break
-            except Exception:  # noqa: BLE001
-                if attempt == 2:
-                    raise
-                time.sleep(0.5)
-        try:
-            data = json.loads(text)["data"] or {}
-            diff = data.get("diff") or []
-        except (ValueError, KeyError, TypeError) as e:
-            raise SourceError("东财清单的格式看不懂：%s" % e)
-        if not diff:
+        got, total = _eastmoney_list_page(page, 100, referer, encoding)
+        if not got:
             break
-        for d in diff:
-            code, market = str(d.get("f12", "")), d.get("f13")
-            if not (len(code) == 6 and code.isdigit() and market in (0, 1)):
-                continue
-            rows.append({"symbol": ("sh" if market == 1 else "sz") + code, "name": str(d.get("f14", "")),
-                         "price": _num(d.get("f2")), "pct": _num(d.get("f3"))})
-        if len(rows) >= int(data.get("total") or 0):
+        rows.extend(got)
+        if len(rows) >= total:
             break
         page += 1
     if not rows:
@@ -715,37 +703,82 @@ def _eastmoney_stock_list():
     return rows
 
 
+def _eastmoney_list_page(page, pz, referer, encoding):
+    """东财清单的一页：返回 (这一页的行, 全部多少只)。pz=100 正常翻页；pz 给几千它多半也认。"""
+    text = ""
+    for attempt in (1, 2):                  # 偶发断连：歇半秒再试一回
+        try:
+            text = _send(_fill(LIST_URL, page=page, pz=pz), referer, encoding)
+            break
+        except Exception:  # noqa: BLE001
+            if attempt == 2:
+                raise
+            time.sleep(0.5)
+    try:
+        data = json.loads(text)["data"] or {}
+        diff = data.get("diff") or []
+    except (ValueError, KeyError, TypeError) as e:
+        raise SourceError("东财清单的格式看不懂：%s" % e)
+    rows = []
+    for d in diff:
+        code, market = str(d.get("f12", "")), d.get("f13")
+        if not (len(code) == 6 and code.isdigit() and market in (0, 1)):
+            continue
+        rows.append({"symbol": ("sh" if market == 1 else "sz") + code, "name": str(d.get("f14", "")),
+                     "price": _num(d.get("f2")), "pct": _num(d.get("f3"))})
+    return rows, int(data.get("total") or 0)
+
+
 SINA_LIST_URL = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
                  "Market_Center.getHQNodeData?page={page}&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page")
 
 
-def _sina_stock_list():
-    """新浪的沪深 A 股清单（一页 100，按代码排；带现价和今日涨跌）。北交所的（bj 开头）不要。"""
-    rows, page = [], 1
-    referer, encoding = STYLE["sina"]
-    while page <= 80:
-        text = ""
-        for attempt in (1, 2):                  # 和东财那份一样：偶发空应答歇半秒再来一回
-            try:
-                text = _send(_fill(SINA_LIST_URL, page=page), referer, encoding)
-                break
-            except Exception:  # noqa: BLE001
-                if attempt == 2:
-                    raise
-                time.sleep(0.5)
+def _sina_list_page(page, referer, encoding):
+    """新浪清单的一页（一页 100，按代码排；带现价和今日涨跌）。
+    返回这一页里沪深 A 股的行；整页都是别的（按代码排，头几页全是北交所）也给 []，
+    只有这一页本来就空才返回 None——那就是翻到头了。"""
+    text = ""
+    for attempt in (1, 2):                  # 偶发空应答歇半秒再来一回
         try:
-            diff = json.loads(text)
-        except (ValueError, TypeError) as e:
-            raise SourceError("新浪清单的格式看不懂：%s" % e)
-        if not diff:
+            text = _send(_fill(SINA_LIST_URL, page=page), referer, encoding)
             break
-        for d in diff:
-            symbol = str(d.get("symbol", ""))
-            if not (len(symbol) == 8 and symbol[:2] in ("sh", "sz") and symbol[2:].isdigit()):
-                continue
-            rows.append({"symbol": symbol, "name": str(d.get("name", "")),
-                         "price": _num(d.get("trade")), "pct": _num(d.get("changepercent"))})
-        page += 1
+        except Exception:  # noqa: BLE001
+            if attempt == 2:
+                raise
+            time.sleep(0.5)
+    try:
+        diff = json.loads(text)
+    except (ValueError, TypeError) as e:
+        raise SourceError("新浪清单的格式看不懂：%s" % e)
+    if not diff:
+        return None
+    rows = []
+    for d in diff:
+        symbol = str(d.get("symbol", ""))
+        if not (len(symbol) == 8 and symbol[:2] in ("sh", "sz") and symbol[2:].isdigit()):
+            continue                          # 北交所的（bj 开头）不要
+        rows.append({"symbol": symbol, "name": str(d.get("name", "")),
+                     "price": _num(d.get("trade")), "pct": _num(d.get("changepercent"))})
+    return rows
+
+
+def _sina_stock_list():
+    """新浪的沪深 A 股清单。一页 100 只、五十多页，八个线程一起翻，比挨个翻快得多；
+    按代码排着页，翻到第一个本来是空的页为止（头几页全是北交所的，过滤完是空的，不算到头）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    referer, encoding = STYLE["sina"]
+    rows, page, batch = [], 1, 8
+    with ThreadPoolExecutor(batch) as ex:
+        while page <= 80:
+            pages = [f.result() for f in [ex.submit(_sina_list_page, p, referer, encoding)
+                                          for p in range(page, page + batch)]]
+            for one in pages:
+                if one is None:                    # 本来就是空页 = 到头了
+                    if not rows:
+                        raise SourceError("新浪没给股票清单")
+                    return rows
+                rows.extend(one)
+            page += batch
     if not rows:
         raise SourceError("新浪没给股票清单")
     return rows
