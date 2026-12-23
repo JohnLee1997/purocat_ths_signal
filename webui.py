@@ -9,6 +9,7 @@
 """
 import datetime as dt
 import json
+import os
 import re
 import sys
 import threading
@@ -27,7 +28,9 @@ import periods
 import quotes
 import rules
 import schedule
+import screener
 import sources
+from bars import Bar
 from formula_lang import FormulaError
 from monitor import CHECK_STEPS, CLOSED_CHAT_STEPS, REPEAT_STEPS, step
 
@@ -37,6 +40,7 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 ORIGINS = ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://localhost:1420")
                                 # KuroCat 菜单页面的来源（Windows 上是 http://tauri.localhost）；最后一个是本地调页面用的
 MAX_BODY = 256 * 1024
+IMPORT_MAX = 64 * 1024 * 1024      # 导入 K 线的 zip 可能不小，单独放宽
 FOCUS_SECONDS = 30               # 页面隔这么久没再来取行情，就当它关了，不用再为它拉报价
 DAYS_MAX = 120                   # 和 RuleDialog.DAYS_MAX 一致
 HISTORY_PAGE = 10                # 行情卡片下面的“信号历史”：一页几条
@@ -97,6 +101,7 @@ class WebUI(QObject):
         self.is_autostart = autostart or (lambda: False)      # 开机自启记在注册表里，读它的事在 pet.py
         self.ai = ai                                          # AI 解读（ai.Assistant）；演示模式没有，页面上就不画那张卡片
         self.portfolio = portfolio                            # 模拟持仓（portfolio.Portfolio）；演示模式没有，自选页上就不画那个板块
+        self.screen = screener.Runner(store, log=log)         # 选股：自己的后台线程，一次跑一个
         self.lock = threading.RLock()    # store 的读改写没有锁，网页这条线上的都串起来
         self._focus_at = 0.0
         self._classifying, self._classified_at = False, 0.0
@@ -196,6 +201,7 @@ class WebUI(QObject):
                       for r in rule_list if isinstance(r, dict)],
             "remind": self.remind(), "autostart": bool(self.is_autostart()),
             "pf": self.pf_view(),                                     # 模拟持仓：自选页顶上那个板块（没有这一项的就不画）
+            "screens": self.screens_state(),                          # 选股：定义、上回结果、正在跑的进度
             "explain": self.monitor.explain_on() if hasattr(self.monitor, "explain_on") else True,    # 「设置」页的“内置解释”开关
             "ai": self.ai.view() if self.ai else None,                                              # 「设置」页的 AI 卡片（不带密钥）
             # 「设置」页：数据源名单和各家的近况；「提醒」页：取数和提醒的时段。现在是不是在盯盘（/api/quotes 每隔几秒也给）
@@ -204,6 +210,7 @@ class WebUI(QObject):
             "need": {kind: {cap: list(sources.NEED[(kind, cap)]) for cap in ("quotes", "kline")} for kind, _ in sources.KINDS},
             "schedule": self.schedule_state(), "watching": bool(self.monitor.watching()),
             "dataTime": self.monitor.data_time(), "nextFetch": self.monitor.next_fetch(),
+            "bars": self.bars_state(),                       # K 线缓存：几个文件、多大（设置页导出/导入那一行）
         }
 
     def _faces(self, settings):
@@ -661,6 +668,110 @@ class WebUI(QObject):
         """在一个指标上试算：最新的输出值，和每个信号最近的日期。按现在的做法算，一个周期一组。"""
         return self._trial(name, symbol, lambda: self.monitor.trial_indicator(name, symbol))
 
+    # ---------- 选股 ----------
+    def screens_state(self):
+        """「指标」页选股卡片要的全部：定义（摘要 + 公式，编辑要用）、上回的结果、正在跑的进度。"""
+        out = []
+        with self.lock:
+            library = self.store.library()
+            for name, scr in self.store.screens().items():
+                try:
+                    sigs = indicators.static_signals(name, scr["source"])
+                except FormulaError:
+                    sigs = []
+                try:
+                    indicators.check_source(name, scr["source"], library)
+                    err = ""
+                except FormulaError as e:
+                    err = str(e)
+                out.append({"name": name, "desc": scr.get("desc", ""), "source": scr["source"],
+                            "period": scr.get("period", "day"), "adjust": scr.get("adjust", "qfq"),
+                            "bars": scr.get("bars", 400), "start": scr.get("start", ""), "end": scr.get("end", ""),
+                            "exclude": scr.get("exclude") or [], "signals": sigs, "error": err,
+                            "last": scr.get("last")})
+        return {"defs": out, "progress": self.screen.status(),
+                "periods": [[k, v] for k, v in screener.PERIODS.items()],
+                "adjusts": [[k, v] for k, v in screener.ADJUSTS.items()],
+                "barChoices": list(screener.BAR_CHOICES), "rowsShown": screener.ROWS_SHOWN}
+
+    def save_screen(self, data):
+        name = str(data.get("name", "")).strip()
+        old = data.get("old") or None
+        period = str(data.get("period", "day"))
+        adjust = str(data.get("adjust", "qfq"))
+        bars = data.get("bars", 400)
+        start, end = str(data.get("start", "")).strip(), str(data.get("end", "")).strip()
+        exclude = [str(x) for x in (data.get("exclude") or []) if str(x) in ("ST", "自选")]
+        with self.lock:
+            screens = self.store.screens()
+            if not name:
+                raise ValueError("给选股起个名字。")
+            if name != old and name in screens:
+                raise ValueError("已经有一个叫「%s」的选股了。" % name)
+            if period not in screener.PERIODS:
+                raise ValueError("选股周期不对。")
+            if adjust not in screener.ADJUSTS:
+                raise ValueError("复权方式不对。")
+            if bars not in screener.BAR_CHOICES:
+                raise ValueError("K线数量只能选 %s 根。" % "、".join(map(str, screener.BAR_CHOICES)))
+            for which, value in (("开始", start), ("结束", end)):
+                if value:
+                    try:
+                        dt.date.fromisoformat(value)
+                    except ValueError:
+                        raise ValueError("时间段「%s」要像 2026-12-23 这样的日期，留空就是最新。" % which)
+            if start and end and start > end:
+                raise ValueError("时间段的开始比结束还晚。")
+            try:
+                screener.check_definition(name, str(data.get("source", "")), self.store.library())
+            except FormulaError as e:
+                raise ValueError("%s\n支持的函数可以在 formula_lang/funcs.py 的 FUNCS 里查。" % e)
+            self.store.save_screen(name, str(data.get("source", "")), str(data.get("desc", "")).strip(),
+                                    period, adjust, bars, start, end, exclude)
+            if old and old != name:
+                self.store.delete_screen(old)
+        self.changed.emit()
+        return {}
+
+    def delete_screen(self, name):
+        with self.lock:
+            self.store.delete_screen(str(name))
+        self.changed.emit()
+        return {}
+
+    def run_screen(self, name):
+        with self.lock:                     # 只是把任务点起来；跑在 screener 自己的线程里
+            self.screen.run(str(name))
+        return {}
+
+    def cancel_screen(self):
+        return self.screen.cancel()
+
+    def screen_status(self):
+        return self.screen.status()
+
+    def test_screen(self, name, symbol):
+        symbol = str(symbol or "").strip().lower()
+        if symbol.isdigit():                # 只敲了 6 位数字：借助全 A 清单认一下沪还是深
+            for row in screener.stock_list(self.store):
+                if row["symbol"].endswith(symbol):
+                    symbol = row["symbol"]
+                    break
+        return screener.test_screen(self.store, str(name), symbol)
+
+    def screen_watch(self, symbols):
+        """选股结果里勾了的，加进自选（顺手取名、取一回行情——和「自选」页添加走同一条路）。"""
+        if not isinstance(symbols, list) or not symbols or len(symbols) > 50:
+            raise ValueError("要添加的代码格式不对")
+        names = {r["symbol"]: r["name"] for r in screener.stock_list(self.store)}
+        items = []
+        for symbol in symbols:
+            symbol = str(symbol)
+            if not names.get(symbol):
+                raise ValueError("清单里没有 %s。" % symbol)
+            items.append([symbol, names[symbol]])
+        return self.add_symbols(items)
+
     # ---------- 规则 ----------
     def expression(self, conds, combine):
         if not isinstance(conds, list):
@@ -903,6 +1014,92 @@ class WebUI(QObject):
         self.quit_app.emit()
         return {}
 
+    # ---------- K 线数据：一次取全、永久增量；导出 / 导入补齐 ----------
+    def bars_state(self):
+        """「设置」页那一行：本地攒了多少个 K 线缓存文件、一共多大。"""
+        files, total = 0, 0
+        try:
+            for fn in os.listdir(quotes.CACHE_DIR):
+                if fn.endswith(".csv"):
+                    files += 1
+                    total += os.path.getsize(os.path.join(quotes.CACHE_DIR, fn))
+        except OSError:
+            pass
+        return {"files": files, "mb": round(total / 1e6, 1)}
+
+    def export_bars(self):
+        """把 data/bars 里的 K 线缓存（不复权 raw、前复权 qfq 的 csv）和当天的全 A 清单打成一个 zip。"""
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        names = 0
+        try:
+            cached = sorted(fn for fn in os.listdir(quotes.CACHE_DIR) if fn.endswith(".csv"))
+        except OSError:
+            cached = []
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for fn in cached:
+                zf.write(os.path.join(quotes.CACHE_DIR, fn), fn)
+                names += 1
+            stocklist = os.path.join(self.store.root, "stocklist.json")
+            if os.path.isfile(stocklist):
+                zf.write(stocklist, "stocklist.json")
+        if not names:
+            raise ValueError("本地还没有 K 线缓存：先让小猫取过数、或跑过一回选股，再导出。")
+        return "K线数据-%s.zip" % dt.date.today().strftime("%Y%m%d"), buf.getvalue()
+
+    def import_bars(self, data):
+        """导入 K 线、补齐缺的那几天。收本页自己导出的 zip（base64），或者若干 csv 的文字。
+        文件名认 <代码>.raw.csv / <代码>.qfq.csv；只补本地没有的日期，已有的数不动。"""
+        import base64
+        import io
+        import zipfile
+        files = []
+        zipped = data.get("zip")
+        if isinstance(zipped, str) and zipped:
+            try:
+                with zipfile.ZipFile(io.BytesIO(base64.b64decode(zipped))) as zf:
+                    for fn in zf.namelist():
+                        if fn.endswith(".csv"):
+                            files.append((os.path.basename(fn), zf.read(fn).decode("utf-8", "replace")))
+            except (ValueError, KeyError, zipfile.BadZipFile, OSError) as e:
+                raise ValueError("这个 zip 打不开：%s" % e)
+        for item in data.get("files") or []:
+            if isinstance(item, dict) and str(item.get("name", "")).endswith(".csv"):
+                files.append((os.path.basename(str(item["name"])), str(item.get("text", ""))))
+        if not files:
+            raise ValueError("没有可导入的文件：选本页导出的 zip，或者名字像 sh600900.raw.csv 的 csv。")
+        good = re.compile(r"^(sh|sz)\d{6}\.(raw|qfq)\.csv$")
+        out = {"files": 0, "added": 0, "skipped": []}
+        for name, text in files:
+            if not good.match(name):
+                out["skipped"].append(name)
+                continue
+            rows = []
+            for line in text.splitlines():
+                p = line.split(",")
+                if len(p) == 6:
+                    try:
+                        rows.append(Bar(p[0], *(float(x) for x in p[1:])))
+                    except ValueError:
+                        continue
+            if not rows:
+                out["skipped"].append(name)
+                continue
+            path = os.path.join(quotes.CACHE_DIR, name)
+            old = quotes._load_cache(path)
+            merged = quotes.merge_bars(old, rows, replace=False)     # 补齐：缺的补进来，已有的不动
+            added = len(merged) - len(old)
+            if added > 0:
+                quotes._save_cache(path, merged)
+            out["files"] += 1
+            out["added"] += added
+        if not out["files"]:
+            raise ValueError("一个文件都没认出来：名字要像 sh600900.raw.csv / sh600900.qfq.csv，或者选本页导出的 zip。")
+        out["note"] = "补了 %d 根 K 线（%d 个文件认出来）%s" % (
+            out["added"], out["files"], "；没认出来：" + "、".join(out["skipped"][:5]) if out["skipped"] else "")
+        return out
+
     # ---------- 共用 ----------
     def _trial(self, name, symbol, build):
         """取这只标的的 K 线算一遍（按现在的做法，见 monitor.trial_rule / trial_indicator）。
@@ -984,6 +1181,25 @@ class Handler(BaseHTTPRequestHandler):
         owner = self.server.owner
         if path == "/api/state":
             return self._run(owner.state)
+        if path == "/api/screen/status":     # 选股跑着的时候页面隔一两秒问一次进度
+            return self._run(owner.screen_status)
+        if path == "/api/data/export":       # K 线缓存打包下载（设置页「K线数据」）
+            try:
+                name, blob = owner.export_bars()
+            except Exception as e:  # noqa: BLE001
+                return self._json({"ok": False, "error": str(e)})
+            origin = self.headers.get("Origin")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+            self.send_header("Content-Length", str(len(blob)))
+            self.send_header("Cache-Control", "no-store")
+            if origin in ORIGINS:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+            self.wfile.write(blob)
+            return
         if path == "/api/quotes":
             return self._run(owner.quotes)
         if path == "/api/history":
@@ -1018,7 +1234,8 @@ class Handler(BaseHTTPRequestHandler):
             length = -1
         if not self._allowed(path):
             return self._refuse(403, {"ok": False, "error": "不答应这个来源的请求"}, length)
-        if not 0 <= length <= MAX_BODY:
+        limit = IMPORT_MAX if path == "/api/data/import" else MAX_BODY     # 导入的 zip 可以大
+        if not 0 <= length <= limit:
             return self._refuse(413, {"ok": False, "error": "请求太大或者没有长度"}, max(length, 0))
         owner = self.server.owner
         try:
@@ -1045,6 +1262,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.save_indicator(data))
         if path == "/api/indicators/delete":
             return self._run(lambda: owner.delete_indicator(data.get("name")))
+        if path == "/api/screen/save":
+            return self._run(lambda: owner.save_screen(data))
+        if path == "/api/screen/delete":
+            return self._run(lambda: owner.delete_screen(data.get("name")))
+        if path == "/api/screen/run":
+            return self._run(lambda: owner.run_screen(data.get("name")))
+        if path == "/api/screen/cancel":
+            return self._run(lambda: owner.cancel_screen())
+        if path == "/api/screen/watch":
+            return self._run(lambda: owner.screen_watch(data.get("symbols")))
+        if path == "/api/screen/test":
+            return self._run(lambda: owner.test_screen(data.get("name"), data.get("symbol")))
+        if path == "/api/data/import":                   # K 线导入补齐（设置页「K线数据」）
+            return self._run(lambda: owner.import_bars(data))
         if path == "/api/trial/indicator":
             return self._run(lambda: owner.trial_indicator(str(data.get("name", "")), str(data.get("symbol", ""))))
         if path == "/api/expr":

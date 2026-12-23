@@ -253,3 +253,30 @@
 .ths-tpct { font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: #cbd5e1; }
 .ths-chart { display: block; width: 100%; height: auto; margin-top: 3px; border-radius: 5px; background: rgba(255, 255, 255, 0.035); }
 .ths-chart-blank { display: flex; align-items: center; justify-content: center; height: 44px; font-size: 10px; color: #9ca3af; }
+
+/* ---------- 选股指标（「指标」页第三张卡） ---------- */
+.ths-screen-name { font-weight: 600; }
+.ths-screen-progress { margin: 10px 0 4px; }
+.ths-screen-ptext { font-size: 12px; margin-bottom: 6px; }
+.ths-bar { height: 6px; border-radius: 3px; background: rgba(127, 127, 127, 0.25); overflow: hidden; }
+.ths-bar-in { height: 100%; background: #ff4e1f; border-radius: 3px; transition: width 0.3s; }
+.ths-screen { margin: 2px 0 10px; }
+.ths-screen-rows { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 12px; }
+.ths-screen-rows th { text-align: left; font-weight: 500; opacity: 0.65; padding: 2px 6px 2px 0; }
+.ths-screen-rows td { padding: 4px 6px 4px 0; border-top: 1px dashed rgba(127, 127, 127, 0.25); vertical-align: middle; }
+.ths-screen-rows td:first-child { width: 22px; }
+.ths-check { display: inline-flex; align-items: center; gap: 5px; margin-right: 12px; cursor: pointer; }
+.ths-dates { display: flex; gap: 8px; }
+.ths-dates .ths-input { width: 130px; }
+
+/* ---------- 卡片折叠：卡片头可点，右边一个 ›，收起时只剩卡片头 ---------- */
+.card-head.ths-foldable { cursor: pointer; }
+.card-head.ths-foldable::after {
+  content: '›'; float: right; margin-left: 8px; font-size: 20px; line-height: 1;
+  transform: rotate(90deg); transition: transform 0.15s; opacity: 0.7;
+}
+.menu-card.ths-folded > *:not(:first-child) { display: none !important; }
+.menu-card.ths-folded .card-head.ths-foldable::after { transform: rotate(0deg); }
+
+/* K 线数据卡（设置页）：导入结果那行 */
+.ths-bars-note:empty { display: none; }

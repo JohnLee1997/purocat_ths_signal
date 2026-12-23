@@ -243,7 +243,7 @@ class WebUITests(unittest.TestCase):
             "ok", "monitoring", "status", "market", "watchlist", "quotes", "labels", "order", "sides", "colors", "nameMax",
             "library", "enabled", "daysMax", "validMax", "rules", "rulesOn", "remind", "autostart", "mode", "modes", "disclaimer",
             "unit", "validWords", "sources", "kinds", "builtins", "need", "schedule", "watching", "dataTime", "nextFetch",
-            "explain", "ai", "pf"]))
+            "explain", "ai", "pf", "screens", "bars"]))
         self.assertIsNone(state["pf"])                                   # 这个服务没带模拟持仓（演示模式就这样）：自选页不画那个板块
         self.assertIsNone(state["remind"]["holdings"])
         self.assertEqual(state["rulesOn"], len(rules.DEFAULT_RULES))      # 启用了几条规则：都启用着

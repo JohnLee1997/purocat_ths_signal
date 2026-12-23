@@ -247,8 +247,30 @@ def _expected_last(now):
     return day.isoformat()
 
 
+def _refill_count(bars, now):
+    """缓存里最后一天之后大概缺几根 K 线：按日历天数粗算再放宽几根（容错节假日），一次取全过的就补这么几根。
+    没有缓存的返回 BAR_COUNT，头一回拿一大段。"""
+    if not bars:
+        return BAR_COUNT
+    gap = (now.date() - dt.date.fromisoformat(bars[-1].date)).days + 4
+    return max(6, min(BAR_COUNT, int(gap * 1.6)))
+
+
+def merge_bars(old, fresh, replace=True):
+    """两份日线合成一份：按日期排好。同一天都有的时候，replace=True 用新的那份（取到更新的），
+    replace=False 保留本地已有的（导入补齐用：只填缺的，不动自己的数）。"""
+    if not fresh:
+        return list(old)
+    table = {b.date: b for b in old}
+    for b in fresh:
+        if b.date not in table or replace:
+            table[b.date] = b
+    return [table[d] for d in sorted(table)]
+
+
 def _history(symbol, now):
-    """不复权的日线，到最新一根为止。缓存够新、或者现在不该取数，就用缓存。
+    """不复权的日线，到最新一根为止。历史一次取全（BAR_COUNT 根），之后每天只补缺的那几根，
+    缓存里的 K 线永久保留。缓存够新、或者现在不该取数，就用缓存。
     取不到、又有旧缓存的：记到 STALE 里先用旧的；连缓存都没有才抛。一分钟里同一只不重试第二遍。"""
     today = now.strftime("%Y-%m-%d")
     bars = _load_cache(_raw_path(symbol))
@@ -264,7 +286,7 @@ def _history(symbol, now):
             return bars
         raise RuntimeError("%s 的日线刚才没取到，过一会儿再试" % symbol)
     try:
-        fresh = sources.fetch_kline(symbol, BAR_COUNT)
+        fresh = sources.fetch_kline(symbol, _refill_count(bars, now))
     except Exception:  # noqa: BLE001 - 全都不通
         _failed[symbol] = time.time()
         STALE.add(symbol)
@@ -273,8 +295,11 @@ def _history(symbol, now):
         return bars
     _fetched[symbol] = (today, now.time() >= periods.CLOSE_TIME)      # 收盘以后取的，历史里的今天这根才是最终的
     STALE.discard(symbol)
-    if not bars or fresh[-1].date >= bars[-1].date:      # 别让数据落后的那家把新 K 线盖掉
+    if bars:
+        bars = merge_bars(bars, fresh)          # 增量：补上缺的几天，已有的一直都在
+    elif fresh:
         bars = fresh
+    if bars:
         _save_cache(_raw_path(symbol), bars)
     return bars
 

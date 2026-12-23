@@ -14,15 +14,19 @@ _ROUTES = (
 
 
 def request(url, data=None, headers=None, timeout=15, rounds=2, encoding="utf-8"):
-    """返回响应文本。换路由、重试都失败时抛 RuntimeError。"""
-    headers = dict({"User-Agent": UA}, **(headers or {}))
+    """返回响应文本。换路由、重试都失败时抛 RuntimeError。
+    空正文（经代理的连接偶尔被上一个失败的请求带坏，回来 200 但啥都没有）也算失败：换下一条路。"""
+    headers = dict({"User-Agent": UA, "Connection": "close"}, **(headers or {}))
     last = None
     for attempt in range(rounds):
         for opener in _ROUTES:
             try:
                 with opener.open(urllib.request.Request(url, data=data, headers=headers),
                                  timeout=timeout) as r:
-                    return r.read().decode(encoding, "replace")
+                    text = r.read().decode(encoding, "replace")
+                if not text:
+                    raise OSError("空应答")
+                return text
             except Exception as e:  # noqa: BLE001 - 换下一条路再试
                 last = e
         time.sleep(attempt + 1)
@@ -58,9 +62,11 @@ def post_once(url, payload, headers=None, timeout=30):
     last, text = None, None
     for opener in _ROUTES:
         try:
-            with opener.open(urllib.request.Request(url, data=body, method="POST", headers=dict({"User-Agent": UA}, **(headers or {}))),
+            with opener.open(urllib.request.Request(url, data=body, method="POST", headers=dict({"User-Agent": UA, "Connection": "close"}, **(headers))),
                              timeout=timeout) as r:
                 text = r.read().decode("utf-8", "replace")
+            if not text:
+                raise OSError("空应答")
             break
         except urllib.error.HTTPError as e:
             raise HttpError(e.code, e.read().decode("utf-8", "replace")[:600])

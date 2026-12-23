@@ -123,6 +123,29 @@ class Store:
         lib.update(self.user_indicators())
         return lib
 
+    # ---------- 选股指标：{名称: {"name","source","desc","period","adjust","bars","start","end","exclude","last"}} ----------
+    def screens(self):
+        return _read(self._p("screens.json"), {})
+
+    def save_screen(self, name, source, desc="", period="day", adjust="qfq", bars=400, start="", end="", exclude=None):
+        scr = self.screens()
+        scr[name] = {"name": name, "source": source, "desc": desc or "", "period": period, "adjust": adjust,
+                     "bars": bars, "start": start or "", "end": end or "", "exclude": list(exclude or []),
+                     "last": scr.get(name, {}).get("last")}
+        _write(self._p("screens.json"), scr)
+
+    def save_screen_last(self, name, last):
+        """跑完一轮把结果记在这个选股名下（页面重开还能看到上回选了什么）。"""
+        scr = self.screens()
+        if name in scr:
+            scr[name]["last"] = last
+            _write(self._p("screens.json"), scr)
+
+    def delete_screen(self, name):
+        scr = self.screens()
+        scr.pop(name, None)
+        _write(self._p("screens.json"), scr)
+
     # ---------- 规则 ----------
     def rules(self):
         return _read(self._p("rules.json"), None)

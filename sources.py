@@ -50,6 +50,12 @@ SAME = {("tencent", "quotes"): ("/q=", ("https://qt.gtimg.cn", "https://web.sqt.
         ("tencent", "minute"): ("/appstock/app/", ("https://web.ifzq.gtimg.cn", "https://ifzq.gtimg.cn",
                                                    "https://proxy.finance.qq.com/ifzqgtimg"))}
 FACTOR_URL = "https://finance.sina.com.cn/realstock/company/%s/hfq.js"
+# 选股用的两个口子也只有东财给：全部沪深 A 股的清单（一次 100 只，翻页取完），和前复权日线
+# （fqt=1 直接给乘好的，不用再配因子表；历史够长，周线月线选股要几千根也拿得出）
+LIST_URL = ("https://push2.eastmoney.com/api/qt/clist/get?pn={page}&pz=100&po=1&np=1&fltt=2&invt=2"
+            "&fid=f3&fs=m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23&fields=f2,f3,f12,f13,f14")
+QFQ_URL = ("https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={secid}&fields1=f1,f2,f3"
+           "&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&beg=0&end=20500101&lmt={count}")
 
 
 class SourceError(Exception):
@@ -655,3 +661,98 @@ def fetch_factors(symbol):
     if any(k <= 0 for _, k in table):
         raise SourceError("复权因子表里有不像话的数")
     return table
+
+
+def _num(v):
+    """清单里带的价、涨跌：停牌之类的时候东财给的是 '-'，当没有。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_stock_list():
+    """全部沪深 A 股（主板、创业板、科创板；不含北交所），按当日涨跌幅从高到低。
+    每项 {symbol, name, price, pct}——现价和今日涨跌清单里就有，选股结果展示不用再取行情。
+    东财的清单被拦（连打几十页它偶尔翻脸）就换新浪的那份，两家字段一样。"""
+    try:
+        return _eastmoney_stock_list()
+    except Exception:  # noqa: BLE001 - 东财不通：新浪兜底
+        return _sina_stock_list()
+
+
+def _eastmoney_stock_list():
+    rows, page = [], 1
+    referer, encoding = STYLE["eastmoney"]
+    while page <= 80:
+        text = ""
+        for attempt in (1, 2):                  # 偶发断连：歇半秒再试一回
+            try:
+                text = _send(_fill(LIST_URL, page=page), referer, encoding)
+                break
+            except Exception:  # noqa: BLE001
+                if attempt == 2:
+                    raise
+                time.sleep(0.5)
+        try:
+            data = json.loads(text)["data"] or {}
+            diff = data.get("diff") or []
+        except (ValueError, KeyError, TypeError) as e:
+            raise SourceError("东财清单的格式看不懂：%s" % e)
+        if not diff:
+            break
+        for d in diff:
+            code, market = str(d.get("f12", "")), d.get("f13")
+            if not (len(code) == 6 and code.isdigit() and market in (0, 1)):
+                continue
+            rows.append({"symbol": ("sh" if market == 1 else "sz") + code, "name": str(d.get("f14", "")),
+                         "price": _num(d.get("f2")), "pct": _num(d.get("f3"))})
+        if len(rows) >= int(data.get("total") or 0):
+            break
+        page += 1
+    if not rows:
+        raise SourceError("东财没给股票清单")
+    return rows
+
+
+SINA_LIST_URL = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+                 "Market_Center.getHQNodeData?page={page}&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page")
+
+
+def _sina_stock_list():
+    """新浪的沪深 A 股清单（一页 100，按代码排；带现价和今日涨跌）。北交所的（bj 开头）不要。"""
+    rows, page = [], 1
+    referer, encoding = STYLE["sina"]
+    while page <= 80:
+        text = ""
+        for attempt in (1, 2):                  # 和东财那份一样：偶发空应答歇半秒再来一回
+            try:
+                text = _send(_fill(SINA_LIST_URL, page=page), referer, encoding)
+                break
+            except Exception:  # noqa: BLE001
+                if attempt == 2:
+                    raise
+                time.sleep(0.5)
+        try:
+            diff = json.loads(text)
+        except (ValueError, TypeError) as e:
+            raise SourceError("新浪清单的格式看不懂：%s" % e)
+        if not diff:
+            break
+        for d in diff:
+            symbol = str(d.get("symbol", ""))
+            if not (len(symbol) == 8 and symbol[:2] in ("sh", "sz") and symbol[2:].isdigit()):
+                continue
+            rows.append({"symbol": symbol, "name": str(d.get("name", "")),
+                         "price": _num(d.get("trade")), "pct": _num(d.get("changepercent"))})
+        page += 1
+    if not rows:
+        raise SourceError("新浪没给股票清单")
+    return rows
+
+
+def fetch_qfq_daily(symbol, count):
+    """东财的前复权日线（fqt=1）。count 要几千根也行——周线、月线的选股要长历史。指数没有复权一说，别对指数用。"""
+    text = _send(_fill(QFQ_URL, secid=_secid(symbol), count=int(count)),
+                 *STYLE["eastmoney"])
+    return _eastmoney_kline_parse(text)

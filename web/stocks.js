@@ -44,6 +44,8 @@
   const hist = new Map();                 // 行情卡片下面展开的「信号历史」：代码 → { open, range, page, rows, total, more, at, loading, error, seq }
   let watchUI = { text: '', multi: [], focus: false };    // 自选页：输入框里的字、等点选的代码
   let indEdit = null;                     // null = 没在编辑指标；否则 { old: 名称或 null }
+  let screenEdit = null;                  // null = 没在建/编辑选股；否则见 screenDraft（字段都记在里面，重画不丢）
+  const screenUI = { poll: null, checked: new Set() };     // 选股：进度轮询的句柄、结果表里勾了哪些
   let ruleEdit = null;                    // null = 没在编辑规则；见 openRule
   let confirmKey = '';                    // 删除按钮点第一下变成"确认删除？"
   let srcUI = freshSource();               // 「设置」里添加数据源的表单写到哪儿了；open = 表单露不露着
@@ -294,6 +296,9 @@
   async function refresh() {
     try { state = await api('state'); } catch (e) { state = null; }
     if (state && symbol && !state.watchlist.some((w) => w.symbol === symbol)) symbol = '';
+    if (state && state.screens && state.screens.progress && state.screens.progress.running && !screenUI.poll) {
+      startScreenPoll();                  // 页面重开的时候选股还在跑：把进度接上
+    }
     drawTop();
     drawBody();
   }
@@ -362,6 +367,7 @@
       const field = body.querySelector('.ths-pf-code');
       if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
     }
+    applyFolds();
   }
 
   function footnote() {                                // 每个子页底部的一行：风险提示
@@ -1154,6 +1160,9 @@
       }
       box.append(card);
     }
+    box.append(screensCard());
+    if (screenEdit) box.append(screenEditor());
+    else box.append(el('button', { class: 'fishing-cta-btn', type: 'button', onclick: () => { screenEdit = screenDraft(null); drawBody(); scrollEditor(); } }, '+ 新建选股'));
     if (indEdit) box.append(indicatorEditor());
     else box.append(el('button', { class: 'fishing-cta-btn', type: 'button', onclick: () => { indEdit = { old: null }; drawBody(); scrollEditor(); } }, '+ 添加自定义指标'));
     box.append(el('div', { class: 'ths-tip', text: '勾上的指标，它的信号出现在行情卡片的「最新信号」和“此刻成立”里，写成“指标·信号”；小猫唠嗑技术面时也只引用这里的指标。规则里用到的指标不受勾选影响。' }));
@@ -1183,6 +1192,178 @@
           say('已保存', 'ok');
         }) }, '保存'),
         mini('取消', () => { indEdit = null; drawBody(); })));
+  }
+
+  // ---------- 选股 ----------
+  function screenDraft(d) {
+    // 编辑一份选股时的全部字段：都记在 draft 里，画一遍又一遍也不丢打的字
+    return d ? { old: d.name, name: d.name, desc: d.desc, source: d.source, period: d.period, adjust: d.adjust,
+      bars: d.bars, start: d.start, end: d.end, exclude: (d.exclude || []).slice() }
+      : { old: null, name: '', desc: '', source: '', period: 'day', adjust: 'qfq', bars: 400, start: '', end: '', exclude: ['ST'] };
+  }
+
+  function screenSummary(d) {
+    const S = state.screens || {};
+    const P = Object.fromEntries(S.periods || []), A = Object.fromEntries(S.adjusts || []);
+    const bits = [P[d.period] || d.period, A[d.adjust] || d.adjust, d.bars + ' 根',
+      d.start || d.end ? (d.start || '开头') + ' 到 ' + (d.end || '最新') : '到最新'];
+    if (d.exclude && d.exclude.length) bits.push('剔除' + d.exclude.join('、'));
+    return bits.join(' · ') + (d.signals && d.signals.length ? ' · 条件：' + d.signals.join('、') : '');
+  }
+
+  function screenProgress(prog) {
+    const pct = prog.total ? Math.round(prog.done * 100 / prog.total) : 0;
+    return el('div', { class: 'ths-screen-progress' },
+      el('div', { class: 'ths-screen-ptext', text: '正在选「' + prog.name + '」：已扫 ' + prog.done + ' / ' + prog.total
+        + '，命中 ' + prog.hits + (prog.failed ? '，取不到 ' + prog.failed + ' 只' : '') }),
+      el('div', { class: 'ths-bar' }, el('div', { class: 'ths-bar-in', style: 'width:' + pct + '%' })),
+      el('div', { class: 'ths-tip', text: '第一次跑要给每只取一遍K线，几千只要十几分钟；之后走缓存，几秒就完。' }),
+      el('div', { class: 'ths-btns' }, mini('取消', () => act(async () => api('screen/cancel')))));
+  }
+
+  function screenResult(d) {
+    const L = d.last, rows = L.rows || [], inWatch = new Set(state.watchlist.map((w) => w.symbol));
+    const box = el('div', { class: 'ths-screen' });
+    const bits = [L.at, '扫 ' + L.total + ' 只，命中 ' + L.hits + ' 只' + (L.hits > rows.length ? '，列前 ' + rows.length : '')];
+    if (L.failed) bits.push('取不到 ' + L.failed + ' 只');
+    if (L.cancelled) bits.push('中途取消');
+    box.append(el('div', { class: 'ths-sig', text: bits.join(' · ') }));
+    if (!rows.length) {
+      box.append(el('div', { class: 'ths-sig', text: L.hits ? '命中的都没挤进前十。' : '一只都不命中。' }));
+      return box;
+    }
+    const tbl = el('table', { class: 'ths-screen-rows' });
+    tbl.append(el('tr', null, el('th', null), el('th', { text: '代码' }), el('th', { text: '名称' }),
+      el('th', { text: '现价' }), el('th', { text: '今日涨跌' })));
+    for (const r of rows) {
+      const already = inWatch.has(r.symbol);
+      const cb = el('input', { type: 'checkbox', 'aria-label': '勾选加入自选 ' + r.symbol, disabled: already, title: already ? '已经在自选里' : '' });
+      cb.checked = screenUI.checked.has(r.symbol);
+      cb.addEventListener('change', () => { if (cb.checked) screenUI.checked.add(r.symbol); else screenUI.checked.delete(r.symbol); });
+      tbl.append(el('tr', null,
+        el('td', null, cb),
+        el('td', { text: r.symbol }),
+        el('td', { text: r.name + (already ? '（已在自选）' : '') }),
+        el('td', { text: r.price === null || r.price === undefined ? '—' : String(r.price) }),
+        el('td', { class: r.pct > 0 ? 'ths-up' : r.pct < 0 ? 'ths-down' : 'ths-flat',
+          text: r.pct === null || r.pct === undefined ? '—' : (r.pct > 0 ? '+' : '') + r.pct.toFixed(2) + '%' })));
+    }
+    box.append(tbl);
+    box.append(el('div', { class: 'ths-btns' },
+      mini('勾选加入自选', () => act(async () => {
+        const syms = Array.from(screenUI.checked);
+        if (!syms.length) { say('先在结果里勾上几只', 'err'); drawTop(); return; }
+        await api('screen/watch', { symbols: syms });
+        screenUI.checked.clear();
+        say('已加入自选', 'ok');
+      }))));
+    return box;
+  }
+
+  function screensCard() {
+    const S = state.screens || {};
+    const head = title('选股指标');
+    head.append(el('span', { class: 'card-chip', text: '沪深A股' }));
+    const card = el('section', { class: 'menu-card' }, head);
+    if (S.progress && S.progress.running) card.append(screenProgress(S.progress));
+    if (S.progress && S.progress.error) card.append(el('div', { class: 'ths-sig', text: S.progress.error }));
+    const defs = S.defs || [];
+    if (!defs.length) card.append(el('div', { class: 'ths-sig',
+      text: '还没有选股。新建一个：粘一段同花顺/通达信公式（比如布林带突破），选好周期，点「选股」就是它替你把全部沪深A股翻一遍，命中的直接列在这儿。' }));
+    for (const d of defs) {
+      card.append(el('div', { class: 'ths-item' },
+        el('span', { class: 'ths-screen-name', text: d.name }),
+        el('div', { class: 'ths-btns' },
+          d.error ? null : mini('选股', () => act(async () => { await api('screen/run', { name: d.name }); startScreenPoll(); })),
+          d.error ? null : mini('测试', () => act(async () => { trial = await api('screen/test', { name: d.name, symbol }); })),
+          mini('编辑', () => { screenEdit = screenDraft(d); drawBody(); scrollEditor(); }),
+          dangerButton('scr:' + d.name, () => api('screen/delete', { name: d.name })))));
+      card.append(el('div', { class: 'ths-sig', text: screenSummary(d) + (d.error ? '\n公式有问题：' + d.error : '') }));
+      if (d.last) card.append(screenResult(d));
+    }
+    return card;
+  }
+
+  function screenEditor() {
+    const d = screenEdit;
+    const S = state.screens || {};
+    const name = input('选股名称，比如：布林带突破下沿', '', '名称');
+    name.value = d.name;
+    name.addEventListener('input', () => { d.name = name.value; });
+    const desc = input('一句话说明（可以不填）', '', '说明');
+    desc.value = d.desc;
+    desc.addEventListener('input', () => { d.desc = desc.value; });
+    const source = el('textarea', { class: 'ths-area', spellcheck: 'false', 'aria-label': '选股公式', placeholder: PLACEHOLDER });
+    source.value = d.source;
+    source.addEventListener('input', () => { d.source = source.value; });
+    const start = input('开始日期（可留空）', '', '开始', 'date');
+    start.value = d.start;
+    start.addEventListener('change', () => { d.start = start.value; });
+    const end = input('结束日期（留空=最新）', '', '结束', 'date');
+    end.value = d.end;
+    end.addEventListener('change', () => { d.end = end.value; });
+    const excl = (kind, label) => {
+      const cb = el('input', { type: 'checkbox', id: 'ths-scr-' + kind });
+      cb.checked = d.exclude.includes(kind);
+      cb.addEventListener('change', () => {
+        d.exclude = cb.checked ? d.exclude.concat(kind) : d.exclude.filter((x) => x !== kind);
+      });
+      return el('label', { class: 'ths-check', for: 'ths-scr-' + kind }, cb, el('span', { text: label }));
+    };
+    const row = (label, ...controls) => el('div', { class: 'setting-row' }, el('label', { class: 'setting-label', text: label }), ...controls);
+    return el('section', { class: 'menu-card ths-editor' }, title(d.old ? '编辑选股' : '新建选股'),
+      name, desc,
+      title('选股公式（同花顺/通达信写法）'), source,
+      row('选股范围', el('span', { class: 'card-chip', text: 'A股 · 沪深（不含北交所）' })),
+      row('剔除名单', excl('ST', 'ST'), excl('自选', '自选里的')),
+      row('选股周期', seg('seg-3', S.periods || [], () => d.period, (v) => { d.period = v; })),
+      row('复权方式', seg('seg-2', S.adjusts || [], () => d.adjust, (v) => { d.adjust = v; })),
+      row('K线数量', seg('seg-3', (S.barChoices || [280, 400, 700]).map((b) => [String(b), b + ' 根']),
+        () => String(d.bars), (v) => { d.bars = Number(v); })),
+      row('时间段', el('div', { class: 'ths-dates' }, start, end)),
+      el('div', { class: 'ths-tip', text: '命中 = 时间段最后一根 K 线上条件成立（和通达信选股一个意思）；要“区间里出现过”，公式里自己写 EXIST(条件,N)。周线、月线由日线合成，根数不够时按拿得到的算。' }),
+      el('div', { class: 'ths-btns ths-even' },
+        el('button', { class: 'fishing-cta-btn', type: 'button', onclick: () => act(async () => {
+          await api('screen/save', { name: d.name, desc: d.desc, source: d.source, period: d.period, adjust: d.adjust,
+            bars: d.bars, start: d.start, end: d.end, exclude: d.exclude, old: d.old });
+          screenEdit = null;
+          say('已保存', 'ok');
+        }) }, '保存'),
+        mini('取消', () => { screenEdit = null; drawBody(); })));
+  }
+
+  function startScreenPoll() {
+    clearInterval(screenUI.poll);
+    screenUI.poll = setInterval(async () => {
+      let st = null;
+      try { st = await api('screen/status'); } catch (e) { return; }   // 这一下没问上：等下个节拍
+      if (state && state.screens) state.screens.progress = st;
+      if (!st.running) {
+        clearInterval(screenUI.poll);
+        screenUI.poll = null;
+        await refresh();                     // 跑完了：拿最终结果（写在这个选股名下的 last）
+        return;
+      }
+      if (view === 'indicators' && !busy) drawBody();
+    }, 1500);
+  }
+
+  // ---------- 卡片折叠：所有页面的卡片都能像 KuroCat 自己的面板那样收起、展开 ----------
+  function applyFolds() {
+    if (!body) return;
+    body.querySelectorAll('.menu-card').forEach((card) => {
+      const head = card.firstElementChild;
+      if (!head || !head.classList.contains('card-head')) return;      // 没有卡片头的零散卡片不折
+      const label = head.querySelector('.card-title');
+      if (!label || !label.textContent.trim()) return;
+      const key = 'ths.fold.' + view + '.' + label.textContent.trim();
+      card.classList.toggle('ths-folded', remember(key) === '1');
+      head.classList.add('ths-foldable');
+      head.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        remember(key, card.classList.toggle('ths-folded') ? '1' : '0');
+      });
+    });
   }
 
   // ---------- 规则 ----------
@@ -1850,11 +2031,49 @@
         text: '测一下：通了，它回“' + aiTest.text + '”，用了 ' + aiTest.seconds + ' 秒' }) : null);
   }
 
+  // K 线数据：一次取全、永久增量地攒在本地；导出成 zip，导入别的机器导出的 zip / csv 补齐缺的日子
+  function barsCard() {
+    if (!state.bars) return null;
+    const result = el('div', { class: 'ths-sig ths-bars-note' });
+    const picked = el('input', { type: 'file', accept: '.csv,.zip', multiple: true, class: 'ths-hide' });
+    picked.addEventListener('change', () => act(async () => {
+      const files = Array.from(picked.files || []);
+      if (!files.length) return;
+      const payload = { files: [], zip: null };
+      for (const f of files) {
+        if (f.name.toLowerCase().endsWith('.zip')) {
+          payload.zip = await new Promise((resolve, reject) => {       // zip 走 base64，服务端解开
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+            fr.onerror = reject;
+            fr.readAsDataURL(f);
+          });
+        } else {
+          payload.files.push({ name: f.name, text: await f.text() });
+        }
+      }
+      const out = await api('data/import', payload);
+      result.textContent = out.note;
+      picked.value = '';
+    }));
+    return el('section', { class: 'menu-card' }, title('K线数据'),
+      el('div', { class: 'ths-sig',
+        text: '历史 K 线一次取全，之后每天只补新的几根，永久留在本机 data\\bars（现在 '
+          + state.bars.files + ' 个文件，共 ' + state.bars.mb + ' MB）。' }),
+      el('div', { class: 'ths-btns ths-even' },
+        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => {
+          window.open(BASE + '/api/data/export');
+        } }, '导出（zip）'),
+        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => picked.click() }, '导入（补齐缺失的K线）')),
+      picked, result,
+      el('div', { class: 'ths-tip', text: '导入可以选本页导出的 zip，或者名字像 sh600900.raw.csv 的 csv；只补本地缺的那几天，已有的数不动。' }));
+  }
+
   function settingsView() {
     if (!state.sources || !state.schedule) {          // 信号助手还没更新到带「设置」页的那一版（重启一下就好）
       return el('div', { class: 'wardrobe-status-msg', text: '信号助手还是旧的版本，重启一下 pet.py 才有「设置」页。' });
     }
-    const box = el('div', { class: 'ths-view' }, explainCard(), state.ai ? aiCard() : null, sourcesCard());
+    const box = el('div', { class: 'ths-view' }, explainCard(), state.ai ? aiCard() : null, sourcesCard(), barsCard());
     if (srcUI.open) box.append(sourceForm());
     box.append(el('section', { class: 'menu-card' }, title('其他'),
       toggle('开机自动启动', state.autostart, '开机登录后自己启动信号助手（和小猫）', () => settle(async () => {
