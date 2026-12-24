@@ -471,6 +471,49 @@ class ArchiverTests(Base):
         arch._thread = None
         self.assertEqual(arch.status()["total"], 1)          # 不跑了：总数按记档那份（这一轮就 1 只）
 
+    def test_check_counts_then_fetches_only_stale(self):
+        """补档先盘点再补缺：盘点只读文件尾巴不走网，齐的一只请求都不发；缺几只、缺几根先报出来。"""
+        said = []
+        arch = screener.Archiver(self.store, log=lambda text: None, notify=said.append)
+        last = KDATA["sh000001"][-1].date
+        screener._save_cache(screener._cache_path("sh600001", "raw"), KDATA["sh600001"])            # 齐的
+        screener._save_cache(screener._cache_path("sz000003", "raw"), KDATA["sz000003"][:N - 3])    # 缺 3 根
+        calls = []
+
+        def kline(symbol, count=1800):
+            calls.append(symbol)
+            return list(KDATA[symbol])
+        with mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+        self.assertEqual(calls, ["sh000001", "sz000003"])     # 一个指数探路的 + 只取缺的那只
+        self.assertEqual(arch._read()["fetched"], 1)
+        self.assertEqual(arch._read()["bars"], 3)
+        self.assertEqual(screener._load_cache(screener._cache_path("sz000003", "raw"))[-1].date, last)
+        self.assertIn("1 只", said[0])
+        self.assertIn("3 根", said[0])
+
+    def test_all_fresh_notifies_all_set(self):
+        """都齐着呢：盘点完直接收工，一根都不取，小猫说一声「是齐的」。"""
+        said = []
+        arch = screener.Archiver(self.store, log=lambda text: None, notify=said.append)
+        last = KDATA["sh000001"][-1].date
+        for sym in ("sh600001", "sz000003"):
+            screener._save_cache(screener._cache_path(sym, "raw"), KDATA[sym])
+        calls = []
+
+        def kline(symbol, count=1800):
+            calls.append(symbol)
+            return list(KDATA[symbol])
+        with mock.patch.object(sources, "fetch_kline", kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+        self.assertEqual(calls, ["sh000001"])                 # 只有指数那一根探路的请求
+        self.assertEqual(said, ["K 线存档是齐的，一根都不缺。"])
+        self.assertEqual((arch._read()["at"], arch._read()["fetched"]), (last, 0))
+
 
 class ApiTests(Base):
     def setUp(self):

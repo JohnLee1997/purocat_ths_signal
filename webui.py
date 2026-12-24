@@ -1245,8 +1245,8 @@ class WebUI(QObject):
         if st["running"]:
             return {"note": "正在补档（%d/%d）……等它跑完，这一页过一会儿会自己刷新。" % (st.get("done", 0), st.get("total", 0))}
         self.archive.start(sorted(st["failed"]) or None)
-        return {"note": ("重试 %d 只没补上的……过一会儿刷新这一页看结果。" % len(st["failed"])) if st["failed"]
-                else "开始把存档补到最新……过一会儿刷新这一页看结果。"}
+        return {"note": ("重试 %d 只没补上的……补完小猫会说一声。" % len(st["failed"])) if st["failed"]
+                else "先盘点本地缺多少根K线，再只补缺的那几只……补完小猫会说一声。"}
 
     def export_bars(self):
         """把 data/bars 里的 K 线缓存（不复权 raw、前复权 qfq 的 csv）和当天的全 A 清单打成一个 zip。"""

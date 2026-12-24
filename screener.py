@@ -14,6 +14,7 @@
 有几行布尔输出（比较、CROSS 这类）就得同时成立。「区间内出现过」公式里自己写 EXIST(...,N)。
 
 周期：日、周、月、季、年。后四种都从日线合成——日线存档补到最新，它们自然就是最新的。"""
+import bisect
 import datetime as dt
 import json
 import math
@@ -104,6 +105,22 @@ def _load_cache(path):
                     except ValueError:
                         continue
     return out
+
+
+def _cache_last_date(path):
+    """盘点用：只看缓存文件最后一行的日期（文件按日期追加，读尾巴几十个字节就行，
+    一万个文件两三秒点完，一根网线都不动）。读不出来给 None，算它缺。"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 80))
+            tail = f.read().decode("utf-8", "replace").strip()
+        line = tail.splitlines()[-1] if tail else ""
+        date = line.split(",")[0].strip()
+        return date if len(date) == 10 and date[4] == "-" else None
+    except (OSError, IndexError):
+        return None
 
 
 # 「一次要过 N 根、它只给得出这么多」的记账：新股没几年历史，要 1800 只回 500，
@@ -450,10 +467,12 @@ class Archiver:
                 data = json.load(f)
             if isinstance(data, dict):
                 return {"at": str(data.get("at", "")), "atTime": str(data.get("atTime", "")),
-                        "total": int(data.get("total", 0)), "failed": {str(k): str(v) for k, v in (data.get("failed") or {}).items()}}
+                        "total": int(data.get("total", 0)), "fetched": int(data.get("fetched", 0)),
+                        "bars": int(data.get("bars", 0)),
+                        "failed": {str(k): str(v) for k, v in (data.get("failed") or {}).items()}}
         except (OSError, ValueError, TypeError):
             pass
-        return {"at": "", "atTime": "", "total": 0, "failed": {}}
+        return {"at": "", "atTime": "", "total": 0, "fetched": 0, "bars": 0, "failed": {}}
 
     def _write(self, st):
         tmp = self.path + ".tmp"
@@ -466,8 +485,12 @@ class Archiver:
         st = self._read()
         st["running"] = bool(self._thread and self._thread.is_alive())
         st["done"] = self.progress.get("done", st["total"] if not st["running"] else 0)
-        if st["running"] and self.progress.get("total"):   # 跑着的时候总数跟着这一轮走（磁盘上那份是上一回的）
-            st["total"] = self.progress["total"]
+        if st["running"]:
+            if self.progress.get("total"):   # 跑着的时候总数跟着这一轮走（磁盘上那份是上一回的）
+                st["total"] = self.progress["total"]
+            for key in ("phase", "missing", "bars"):   # 盘点/补缺两段的细目
+                if key in self.progress:
+                    st[key] = self.progress[key]
         return st
 
     def maybe_daily(self, now=None):
@@ -505,7 +528,7 @@ class Archiver:
         expect = quotes._expected_last(dt.datetime.now())
         if not files:
             self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                         "total": 0, "failed": {}})
+                         "total": 0, "fetched": 0, "bars": 0, "failed": {}})
             self.progress = {"done": 0}
             return
         try:
@@ -524,8 +547,35 @@ class Archiver:
             by_sym.setdefault(symbol, []).append(fn.rsplit(".", 2)[1])
         for kinds in by_sym.values():
             kinds.sort(key=lambda k: 0 if k == "raw" else 1)
+        # 盘点：先看每只本地补到哪天了——只读每个文件的最后一行，一根网线都不动。指数哪根最新
+        # 是刚探来的，拿它一比就知道每只缺几根；缺多少先报出来，再只给缺的排活
+        latest = index[-1].date if index else None
+        dates = [b.date for b in index] if latest else []
+        stale, missing_bars = {}, 0
+        for i, symbol in enumerate(sorted(by_sym)):
+            short = False
+            for kind in by_sym[symbol]:
+                last = _cache_last_date(os.path.join(quotes.CACHE_DIR, "%s.%s.csv" % (symbol, kind)))
+                if latest:
+                    if not last or last < latest:      # 空文件/读不出来也算缺（整条要重来）
+                        short = True
+                        missing_bars += len(dates) - bisect.bisect_right(dates, last or "")
+            if short or not latest:                    # 指数没探到：分不出谁缺，只好按只全查一遍
+                stale[symbol] = by_sym[symbol]
+            self.progress = {"phase": "check", "done": i + 1, "total": len(by_sym),
+                             "missing": len(stale), "bars": missing_bars if latest else None}
+        if latest:
+            self.log("K 线存档盘点完：%d 只里 %d 只缺最新的K线（共缺 %d 根），只补这几只。"
+                     % (len(by_sym), len(stale), missing_bars))
+        if not stale:
+            self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                         "total": len(by_sym), "fetched": 0, "bars": 0, "failed": {}})
+            self.progress = {"done": 0}
+            self.notify("K 线存档是齐的，一根都不缺。")
+            return
         failed, box, lock = {}, {"done": 0}, threading.Lock()
-        self.progress = {"done": 0, "total": len(by_sym)}   # 进度条有总数了（设置页 1.5 秒问一回）
+        self.progress = {"phase": "fetch", "done": 0, "total": len(stale),
+                         "missing": len(stale), "bars": missing_bars if latest else None}
 
         def job(item):
             symbol, kinds = item
@@ -542,25 +592,29 @@ class Archiver:
                     failed[symbol] = str(e).split("（")[0][:60]
             with lock:
                 box["done"] += 1
-                self.progress = {"done": box["done"]}
+                self.progress = {"phase": "fetch", "done": box["done"], "total": len(stale),
+                                 "missing": len(stale), "bars": missing_bars if latest else None}
 
         try:
             with ThreadPoolExecutor(ARCHIVE_WORKERS) as ex:
-                list(ex.map(job, sorted(by_sym.items())))
+                list(ex.map(job, sorted(stale.items())))
         finally:
             flush_asked()
         # 大面积失败（断网）：不记档，下次触发重来；零星失败记档，留着「重试」
-        if failed and len(failed) > max(3, len(files) // 3):
-            self.log("K 线存档：%d/%d 个文件没补上，多半是网络的事，下次再自动试。" % (len(failed), len(files)))
+        if failed and len(failed) > max(3, len(stale) // 3):
+            self.log("K 线存档：%d/%d 只没补上，多半是网络的事，下次再自动试。" % (len(failed), len(stale)))
             self.progress = {"done": 0}
             self.notify("K 线存档这次没补成，多半是网络的事，下次自动再试。")
             return
+        bars_note = "（%d 根）" % missing_bars if latest else ""
         self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                     "total": len(by_sym), "failed": failed})      # total 按代码数：和进度同一个口径
-        self.progress = {"done": len(by_sym)}
-        text = "K 线存档补到 %s：%d 个文件（%d 只）%s。" % (
-            expect, len(files), len(by_sym),
-            "，%d 只没补上（设置页可重试）" % len(failed) if failed else "")
-        self.log(text)
-        self.notify(("K 线存档补好了，%d 只都到 %s 了%s" % (len(by_sym), expect,
-                    "，另外 %d 只没补上，设置页能重试。" % len(failed) if failed else "。")))
+                     "total": len(by_sym), "fetched": len(stale) - len(failed),
+                     "bars": missing_bars if latest else 0, "failed": failed})
+        self.progress = {"phase": "fetch", "done": len(stale), "total": len(stale),
+                         "missing": len(stale), "bars": missing_bars if latest else None}
+        self.log("K 线存档补到 %s：%d 只缺的%s补好了%s。" % (
+            expect, len(stale) - len(failed), bars_note,
+            "，%d 只没补上（设置页可重试）" % len(failed) if failed else ""))
+        self.notify("K 线存档补好了：缺的 %d 只%s都到 %s 了%s" % (
+            len(stale) - len(failed), bars_note, expect,
+            "，另外 %d 只没补上，设置页能重试。" % len(failed) if failed else "。"))

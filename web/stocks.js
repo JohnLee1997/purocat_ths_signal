@@ -2194,8 +2194,12 @@
     const bar = (done, total) => el('div', { class: 'ths-bar' },
       el('div', { class: 'ths-bar-in', style: 'width:' + (total ? Math.min(100, Math.round((done || 0) * 100 / total)) : 0) + '%' }));
     const archLine = A ? (A.running
-      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 只……'
+      ? (A.phase === 'check'
+        ? '每日存档：正在盘点 ' + (A.done || 0) + '/' + (A.total || '?') + ' 只，看缺多少根K线……'
+        : '每日存档：缺 ' + (A.missing || A.total || '?') + ' 只' + (A.bars ? '、共 ' + A.bars + ' 根K线' : '') +
+          '——正在补 ' + (A.done || 0) + '/' + (A.total || '?') + '……')
       : '每日存档：收盘后自动补到最新' + (A.at ? '（已补到 ' + A.at + (A.atTime ? ' ' + A.atTime : '') + '）' : '') +
+        (A.fetched ? '，上次补 ' + A.fetched + ' 只' + (A.bars ? '、' + A.bars + ' 根' : '') : '') +
         (bad ? '，有 ' + bad + ' 只没补上' : '')) : '';
     return el('section', { class: 'menu-card' }, title('K线数据'),
       el('div', { class: 'ths-sig',
