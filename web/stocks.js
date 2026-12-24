@@ -472,7 +472,7 @@
         if (!item.winrate) return null;
         return mini(t.open ? '收起收益历史' : '信号收益历史', () => {
           t.open = !t.open;
-          if (t.open) loadTrades(item.symbol); else drawBody();
+          if (t.open) { t.page = 0; loadTrades(item.symbol); } else drawBody();   // 每次打开从最新一页看起
         });
       })()));
     // AI 解读：开关开着才有这一行（没配 AI 的人不用看它）：「AI 结合量价解读」是问一回，「AI 解读」是看今天的（今天有了解读、
@@ -666,7 +666,7 @@
   const trades = new Map();
 
   function tradeState(symbol) {
-    if (!trades.has(symbol)) trades.set(symbol, { open: false, rows: [], at: 0, loading: false, error: '', seq: 0 });
+    if (!trades.has(symbol)) trades.set(symbol, { open: false, page: 0, rows: [], at: 0, loading: false, error: '', seq: 0 });
     return trades.get(symbol);
   }
 
@@ -698,12 +698,23 @@
       const head = el('tr', null,
         el('th', { text: '持仓编号' }), el('th', { text: '开仓/平仓时间' }),
         el('th', { text: '开仓/平仓价格' }), el('th', { text: '波段收益' }));
-      const body = t.rows.map((r) => el('tr', { class: r.pct > 0 ? 'ths-up' : (r.pct < 0 ? 'ths-down' : '') },
-        el('td', { text: '#' + r.no }),
-        el('td', { text: r.open.slice(5) + ' / ' + r.close.slice(5) }),
-        el('td', { text: r.openPrice + ' / ' + r.closePrice }),
-        el('td', { text: (r.pct > 0 ? '+' : '') + r.pct.toFixed(1) + '%' })));
+      const pages = Math.max(1, Math.ceil(t.rows.length / 10));              // 一页 10 条，和信号历史一样
+      t.page = Math.min(t.page, pages - 1);
+      const body = t.rows.slice(t.page * 10, t.page * 10 + 10).map((r) =>
+        el('tr', { class: r.pct > 0 ? 'ths-up' : (r.pct < 0 ? 'ths-down' : '') },
+          el('td', { text: '#' + r.no }),
+          el('td', { text: r.open.slice(5) + ' / ' + r.close.slice(5) }),
+          el('td', { text: r.openPrice + ' / ' + r.closePrice }),
+          el('td', { text: (r.pct > 0 ? '+' : '') + r.pct.toFixed(1) + '%' })));
       box.append(el('table', { class: 'ths-screen-rows ths-trade-rows' }, head, ...body));
+      const pagerBtn = (label, on, step) => el('button', {
+        class: 'sub-action-btn', type: 'button', disabled: !on,
+        onclick: () => { if (on) { t.page += step; drawBody(); } } }, label);
+      box.append(el('div', { class: 'ths-btns ths-hpager' },                 // 翻页和信号历史一个样子
+        pagerBtn('最新', t.page > 0, -t.page),
+        pagerBtn('上一页', t.page > 0, -1),
+        el('span', { class: 'ths-muted ths-hpage', text: (t.page + 1) + '/' + pages + '【' + t.rows.length + ' 条】' }),
+        pagerBtn('下一页', t.page < pages - 1, 1)));
     }
     if (!t.loading && Date.now() - t.at > 30000) loadTrades(item.symbol);     // 开着的时候账变了：半分钟内自己刷新
     return box;
