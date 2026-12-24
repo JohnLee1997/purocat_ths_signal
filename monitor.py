@@ -1083,6 +1083,27 @@ class Monitor:
             return "post"
         return None
 
+    def _settle_pending(self, alerts, today):
+        """盘后复盘的定案：今天盘中报过、还没确认的信号，按收盘价再算一遍——还成立的记「复盘已确认」，
+        不成立的记「复盘后失效」（失效的不再算买卖点，也不进盈亏胜率）。alerts 是复盘这一遍真算出来的提醒。"""
+        held = {(a.get("symbol"), a.get("rule")) for a in alerts if isinstance(a, dict)}
+        drop_syms = {a.get("symbol") for a in alerts if isinstance(a, dict) and a.get("side") == "drop"}
+        data = self.store.alerts()
+        changed = 0
+        for rec in data["history"]:
+            if not (isinstance(rec, dict) and rec.get("stage") == "盘中" and str(rec.get("date", "")) == today):
+                continue
+            ok = (rec.get("symbol"), rec.get("rule")) in held or (
+                rec.get("side") == "drop" and rec.get("symbol") in drop_syms)   # 大跌的名字里带百分比，按代码配
+            rec["stage"] = "收盘" if ok else "失效"
+            rec["confirm"] = "复盘已确认" if ok else "复盘后失效"
+            changed += 1
+        if changed:
+            self.store.save_alerts(data)
+            self.log("盘中信号定案：%d 条确认，%d 条失效。" % (
+                sum(1 for r in data["history"] if r.get("confirm") == "复盘已确认" and r.get("date") == today),
+                sum(1 for r in data["history"] if r.get("confirm") == "复盘后失效" and r.get("date") == today)))
+
     def _review_pending(self, now):
         """盘后复盘今天还排着没做：收市那一下先不逐条提醒，留给复盘那一段一并说。"""
         today, plan = now.strftime("%Y-%m-%d"), self.schedule()
@@ -1135,6 +1156,10 @@ class Monitor:
                         self.archive.maybe_daily(now)
                     except Exception as e:  # noqa: BLE001 - 补档失败不碍着复盘
                         self.log("K 线存档没补上：%s" % e)
+                    try:
+                        self._settle_pending(alerts, today)   # 盘中报过没确认的信号，按收盘定案
+                    except Exception as e:  # noqa: BLE001
+                        self.log("盘中信号定案没做成：%s" % e)
         finally:
             self._keep_data_time()
             self.log("%s：这一轮取数用了 %d 个请求" % (name, sources.used() - began))

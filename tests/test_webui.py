@@ -326,13 +326,13 @@ class WebUITests(unittest.TestCase):
         self.assertEqual((second["total"], second["more"], [r["text"] for r in second["items"]]), (12, False, ["规则40", "规则400"]))
         rows = first["items"]
         self.assertEqual(rows[0], {"time": stamp(0)[5:16], "side": "event", "label": "指标信号", "color": None,
-                                   "text": "量能·倍量", "pending": False})
+                                   "text": "量能·倍量", "pending": False, "settled": "", "dead": False})
         self.assertEqual(rows[1], {"time": stamp(0, "09:40:00")[5:16], "side": "ready", "label": "准备入场", "color": "#fbbf24",
-                                   "text": "KDJ·金叉", "pending": False})   # 老记录里的 watch
+                                   "text": "KDJ·金叉", "pending": False, "settled": "", "dead": False})   # 老记录里的 watch
         self.assertEqual(rows[2], {"time": stamp(1)[5:16], "side": "event", "label": "指标信号", "color": None,
-                                   "text": "MACD·死叉（周线）", "pending": True})
+                                   "text": "MACD·死叉（周线）", "pending": True, "settled": "", "dead": False})
         self.assertEqual(second["items"][-1], {"time": stamp(400)[:16], "side": "buy", "label": "建议买入", "color": "#ff6c6c",
-                                               "text": "规则400", "pending": False})   # 不是今年的带着年份
+                                               "text": "规则400", "pending": False, "settled": "", "dead": False})   # 不是今年的带着年份
         monday, month = today - dt.timedelta(days=today.weekday()), today.replace(day=1)
         for name, bound in (("today", today), ("week", monday), ("month", month)):
             data = get("symbol=sh600519&range=" + name)
@@ -1398,6 +1398,44 @@ class GainTests(WebUITests):
         self.assertEqual([(h["symbol"], h["side"], h.get("scope")) for h in hist
                           if h["symbol"] == "sh600519" and h["side"] == "buy"],
                          [("sh600519", "buy", "回算")])        # 旧的真实记录没了，换成按现行规则回算的
+
+    def test_history_strictly_time_sorted(self):
+        """信号历史严格按时间排：真实提醒（新）排在回算记录（旧）前面，翻页才翻得到全部。"""
+        self.fake_backtest({"回测买": ["2026-12-01"]})
+        self.ui.rebuild_signals(("buy", "reduce"))                          # 回算记录（12-01）先进文件
+        self.store.mark_alert(["sh600519", "今天的大事", "2026-12-20", "收盘"],
+                              {"symbol": "sh600519", "side": "event", "rule": "今天的大事", "date": "2026-12-20",
+                               "stage": "收盘", "time": "2026-12-20 09:31:00"})   # 再来一条新的真实提醒
+        _, data = self.call("GET", "/api/history?symbol=sh600519&range=all&page=0")
+        times = [it["time"] for it in data["items"]]
+        self.assertEqual(times, sorted(times, reverse=True))                # 新的在前，一条不乱
+        self.assertIn("12-20 09:31", times[0])
+
+    def test_post_review_settles_pending_signals(self):
+        """盘后复盘给盘中未确认的定案：成立的「复盘已确认」，不成立的「复盘后失效」（失效的不算买卖点）。"""
+        today = dt.date.today().isoformat()
+        recs = [("sh600519", "buy", "通子2.0", True), ("sz000001", "reduce", "通子2.0卖出", False),
+                ("sh600519", "drop", "当日跌 3.01%", True)]
+        for sym, side, rule, _ in recs:
+            self.alert(sym, side, today, rule=rule)
+        data = self.store.alerts()
+        for r in data["history"]:
+            r["stage"] = "盘中"                                            # 全当成盘中报的
+        self.store.save_alerts(data)
+        alerts = [{"symbol": "sh600519", "rule": "通子2.0", "side": "buy"},
+                  {"symbol": "sh600519", "rule": "当日跌 3.40%", "side": "drop"}]
+        import monitor as monitor_mod
+        self.monitor.log = lambda text: None                               # 真 Monitor 的方法、假数据
+        monitor_mod.Monitor._settle_pending(self.monitor, alerts, today)
+        data = self.store.alerts()
+        by = {(r["symbol"], r["rule"]): r for r in data["history"]}
+        self.assertEqual(by[("sh600519", "通子2.0")]["confirm"], "复盘已确认")
+        self.assertEqual(by[("sh600519", "通子2.0")]["stage"], "收盘")
+        self.assertEqual(by[("sz000001", "通子2.0卖出")]["confirm"], "复盘后失效")   # 复盘没算出来：失效
+        self.assertEqual(by[("sh600519", "当日跌 3.01%")]["confirm"], "复盘已确认")  # 大跌按代码配（名字带百分比）
+        # 失效的不再配段：sz000001 的卖出没了，行情页没有它的盈亏行
+        self.ui._gain_key = None
+        self.assertIsNone(self.gain_of("sz000001"))
 
 
 if __name__ == "__main__":

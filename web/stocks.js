@@ -685,18 +685,25 @@
     if (h.error) box.append(el('div', { class: 'ths-sig ths-err-text', text: '信号历史没读到：' + h.error }));
     else if (!h.loading && !h.rows.length) box.append(el('div', { class: 'ths-muted', text: '这个时段里没有提醒过信号。' }));
     for (const row of h.rows) {
-      box.append(el('div', { class: 'ths-hrow' },
+      box.append(el('div', { class: 'ths-hrow' + (row.dead ? ' ths-hist-dead' : '') },
         el('div', { class: 'ths-hhead' },
           el('span', { class: 'ths-htime', text: row.time }),
           el('span', { class: 'ths-state ths-htag ' + (row.color ? 'ths-side' : 'ths-state-' + row.side),
             style: row.color ? sideStyle(row.color) : null, text: row.label }),
-          row.pending ? el('span', { class: 'ths-hstage', text: '盘中未确认' }) : null),
+          row.pending ? el('span', { class: 'ths-hstage', text: '盘中未确认' }) : null,
+          row.settled ? el('span', { class: 'ths-hstage' + (row.dead ? ' ths-hstage-dead' : ''), text: row.settled }) : null),
         el('div', { class: 'ths-htext', text: row.text })));
     }
-    if (h.more || h.page > 0) box.append(el('div', { class: 'ths-btns' },
-      h.page > 0 ? mini('最新的', () => { h.page -= 1; loadHistory(item.symbol); }) : null,
-      h.more ? mini('更早的', () => { h.page += 1; loadHistory(item.symbol); }) : null,
-      el('span', { class: 'ths-muted', text: '第 ' + (h.page + 1) + ' 页，共 ' + h.total + ' 条' })));
+    // 翻页：最新 | 上一页 | 当前页/总页数【总条数】 | 下一页（到头了就灰着）
+    const pages = Math.max(1, Math.ceil((h.total || 0) / 10)), pageNo = h.page + 1;   // 一页 10 条（服务端 HISTORY_PAGE）
+    const pagerBtn = (label, on, step) => el('button', {
+      class: 'sub-action-btn', type: 'button', disabled: !on,
+      onclick: () => { if (on) { h.page += step; loadHistory(item.symbol); } } }, label);
+    box.append(el('div', { class: 'ths-btns ths-hpager' },
+      pagerBtn('最新', h.page > 0, -h.page),
+      pagerBtn('上一页', h.page > 0, -1),
+      el('span', { class: 'ths-muted ths-hpage', text: pageNo + '/' + pages + '【' + (h.total || 0) + ' 条】' }),
+      pagerBtn('下一页', h.more, 1)));
     if (!h.loading && Date.now() - h.at > 30000) loadHistory(item.symbol);     // 开着的时候来了新提醒：半分钟内自己刷新
     return box;
   }

@@ -168,6 +168,8 @@ class WebUI(QObject):
         for rec in history:                          # 新的在前：先倒着收，配对的时候按日子正着来
             if not isinstance(rec, dict) or rec.get("side") not in ("buy", "reduce"):
                 continue
+            if rec.get("confirm") == "复盘后失效":   # 盘中报过、收盘没成立的：不算买卖点
+                continue
             events.setdefault(str(rec.get("symbol", "")), []).append((str(rec.get("date", "")), rec["side"]))
         segs = {}
         for sym, evs in events.items():
@@ -277,9 +279,10 @@ class WebUI(QObject):
         fresh.sort(key=lambda r: r["time"], reverse=True)
         with self.lock:
             data = self.store.alerts()
-            data["history"] = ([h for h in data["history"] if not (
+            kept = [h for h in data["history"] if not (
                 isinstance(h, dict) and rules.LEGACY_SIDES.get(h.get("side"), h.get("side")) in sides)]
-                               + fresh)[:store_mod.HISTORY_MAX]
+            data["history"] = sorted(kept + fresh,
+                                     key=lambda r: str(r.get("time") or r.get("date") or ""), reverse=True)[:store_mod.HISTORY_MAX]
             self.store.save_alerts(data)
             self._gain_key = None            # 历史整个换了：段落的缓存作废
         self.log("回算%s的信号历史：周期 %s，记了 %d 条。"
@@ -705,20 +708,24 @@ class WebUI(QObject):
         since = {"today": today, "week": today - dt.timedelta(days=today.weekday()), "month": today.replace(day=1)}.get(range_)
         if since:                                   # 按提醒的那一刻算（老记录没有的话按信号那根 K 线的日子）
             found = [r for r in found if str(r.get("time") or r.get("date") or "")[:10] >= since.isoformat()]
+        found.sort(key=lambda r: str(r.get("time") or r.get("date") or ""), reverse=True)   # 严格按时间排：回算的、真实的混在一起也是新的在前
         return {"symbol": symbol, "name": next((w.get("name") or symbol for w in watch if w["symbol"] == symbol), symbol),
                 "range": range_, "page": page, "total": len(found), "more": (page + 1) * HISTORY_PAGE < len(found),
                 "items": [self._history_row(r, dirs) for r in found[page * HISTORY_PAGE:(page + 1) * HISTORY_PAGE]]}
 
     @staticmethod
     def _history_row(record, dirs=None):
-        """一条提醒记录给页面看的几样：几点提醒的（“12-11 09:33”）、哪一档（现在叫什么、什么颜色）、哪条信号（带周期）、是不是盘中未确认。
+        """一条提醒记录给页面看的几样：几点提醒的（“12-11 09:33”）、哪一档（现在叫什么、什么颜色）、哪条信号（带周期）、
+        盘中报的还没确认（收盘复盘时定案：复盘已确认 / 复盘后失效）。
         老记录里方向还叫 watch 的，就是现在的准备入场；自己建的方向后来删了的，照“信号”说。"""
         dirs = dirs or rules.DEFAULT
         side = rules.LEGACY_SIDES.get(record.get("side"), record.get("side"))
         when = str(record.get("time") or "")
+        settled = str(record.get("confirm") or "")
         return {"time": when[5:16] if when[:4] == dt.date.today().isoformat()[:4] else when[:16],
                 "side": side, "label": dirs.labels.get(side) or SIDE_TEXT.get(side, "信号"),
                 "color": dirs.colors.get(side), "pending": record.get("stage") == "盘中",
+                "settled": settled, "dead": settled == "复盘后失效",
                 "text": str(record.get("rule") or "") + ("（%s）" % record["scope"] if record.get("scope") else "")}
 
     def _touch_focus(self):

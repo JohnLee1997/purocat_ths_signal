@@ -283,3 +283,8 @@
 
 /* K 线数据卡（设置页）：导入结果那行 */
 .ths-bars-note:empty { display: none; }
+.ths-hist-dead .ths-htext, .ths-hist-dead .ths-htime { opacity: 0.5; }        /* 复盘后失效的：整行淡下去 */
+.ths-hstage-dead { color: #6ee7a0; }                                            /* 「复盘后失效」标成绿的（跌绿） */
+.ths-hpager { justify-content: center; gap: 5px; }
+.ths-hpager .sub-action-btn:disabled { opacity: 0.35; }
+.ths-hpage { align-self: center; }
