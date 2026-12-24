@@ -288,3 +288,10 @@
 .ths-hpager { justify-content: center; gap: 5px; }
 .ths-hpager .sub-action-btn:disabled { opacity: 0.35; }
 .ths-hpage { align-self: center; }
+
+/* ---------- 信号收益历史：做完的每一段买卖，整行跟着赚亏红绿 ---------- */
+.ths-trade-rows { width: 100%; border-collapse: collapse; font-size: 11px; }
+.ths-trade-rows th { padding: 3px 4px; color: #9ca3af; font-weight: 600; text-align: left; white-space: nowrap; border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.ths-trade-rows td { padding: 3px 4px; text-align: left; white-space: nowrap; color: inherit; }
+.ths-trade-rows tr.ths-up td { color: #ff6b6b; }
+.ths-trade-rows tr.ths-down td { color: #4ade80; }

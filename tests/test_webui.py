@@ -1311,6 +1311,25 @@ class GainTests(WebUITests):
         self.alert("sh600519", "drop", "2026-12-02")
         self.assertIsNone(self.gain_of("sh600519"))
 
+    def test_gain_trades_route(self):
+        """信号收益历史：做完的每一段，编号按开仓先后、新的在前，价格和波段收益对得上总收益。"""
+        self.alert("sh600519", "buy", "2026-12-01")
+        self.alert("sh600519", "reduce", "2026-12-05")         # 10→11：+10%
+        self.alert("sh600519", "buy", "2026-12-10")
+        self.alert("sh600519", "reduce", "2026-12-15")         # 10.5→9.8：-6.7%
+        _, data = self.call("GET", "/api/gains?symbol=sh600519")
+        self.assertTrue(data["ok"], data)
+        rows = data["items"]
+        self.assertEqual([(r["no"], r["open"], r["close"]) for r in rows],
+                         [(2, "2026-12-10", "2026-12-15"), (1, "2026-12-01", "2026-12-05")])   # 新的在前
+        self.assertEqual([(r["openPrice"], r["closePrice"], r["pct"]) for r in rows],
+                         [(10.5, 9.8, -6.7), (10.0, 11.0, 10.0)])
+        _, data = self.call("GET", "/api/quotes")
+        first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
+        self.assertAlmostEqual(sum(r["pct"] for r in rows), first["winrate"]["sum"], places=0)  # 和总收益一套账
+        _, data = self.call("GET", "/api/gains?symbol=600519")
+        self.assertFalse(data["ok"])                                                          # 代码不对
+
     def test_new_buy_reanchors_and_voids_old(self):
         """买点有更新：旧账作废，全部从新买点算——还拿着时和之后卖出配段都一样。"""
         self.alert("sh600519", "buy", "2026-12-01")

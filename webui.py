@@ -246,6 +246,23 @@ class WebUI(QObject):
             return None
         return {"win": win, "total": total, "rate": round(win * 100.0 / total), "sum": round(ssum, 1)}
 
+    def gain_trades(self, symbol):
+        """信号收益历史：做完的每一段——编号（按开仓先后）、开仓/平仓的日子和收盘价、波段收益。
+        和「信号总收益」同一套账（找不到开平那天收盘价的段两头都不进）。新的在前。"""
+        if not isinstance(symbol, str) or not re.fullmatch(r"[a-z]{2}\d{6}", symbol):
+            raise ValueError("代码不对")
+        seg = self._gain_segments().get(symbol) or {}
+        rows = []
+        for i, (buy_date, sell_date) in enumerate(seg.get("done") or [], start=1):
+            b, s = self._gain_close(symbol, buy_date), self._gain_close(symbol, sell_date)
+            if not b or not s:
+                continue
+            rows.append({"no": i, "open": buy_date, "close": sell_date,
+                         "openPrice": round(b, 3), "closePrice": round(s, 3),
+                         "pct": round((s / b - 1.0) * 100.0, 1)})
+        rows.reverse()
+        return {"symbol": symbol, "items": rows}
+
     # ---------- 换规则 / 换周期：该方向的信号历史整个回算 ----------
 
     def _span(self):
@@ -1407,6 +1424,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self._run(lambda: owner.history(query.get("symbol", [""])[0], query.get("range", ["all"])[0], query.get("page", ["0"])[0]))
+        if path == "/api/gains":                     # 信号收益历史：做完的每一段（点开按钮才取）
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self._run(lambda: owner.gain_trades(query.get("symbol", [""])[0]))
         if path == "/api/minutes":
             # 「多股同列」的分时线：?symbols=sh600900,sz000425
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

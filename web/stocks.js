@@ -466,7 +466,15 @@
       mini(h.open ? '收起信号历史' : '信号历史', () => {
         h.open = !h.open;
         if (h.open) loadHistory(item.symbol); else drawBody();
-      })));
+      }),
+      (() => {                                          // 有做完的段才有「信号收益历史」可看
+        const t = tradeState(item.symbol);
+        if (!item.winrate) return null;
+        return mini(t.open ? '收起收益历史' : '信号收益历史', () => {
+          t.open = !t.open;
+          if (t.open) loadTrades(item.symbol); else drawBody();
+        });
+      })()));
     // AI 解读：开关开着才有这一行（没配 AI 的人不用看它）：「AI 结合量价解读」是问一回，「AI 解读」是看今天的（今天有了解读、
     // 或者卡片上亮着「AI 新」，就算开关后来关了也还看得到）。自己占一行，和上面那行挤在一起菜单里放不下
     const hasAi = state.ai && (state.ai.on || a.items.length || a.open || mark.unread);
@@ -478,6 +486,7 @@
       }) : null));
     if (a.open) card.append(aiPanel(item));
     if (h.open) card.append(historyPanel(item));
+    if (tradeState(item.symbol).open) card.append(tradesPanel(item));
     return card;
   }
 
@@ -652,6 +661,54 @@
 
   // ---------- 信号历史：这只自选被提醒过的信号，按时段筛、往前翻 ----------
   const RANGES = [['today', '今天'], ['week', '本周'], ['month', '本月'], ['all', '全部']];    // 默认看全部
+
+  // ---------- 信号收益历史：做完的每一段买卖（编号、开平日子、开平价、波段收益），核对总收益用的 ----------
+  const trades = new Map();
+
+  function tradeState(symbol) {
+    if (!trades.has(symbol)) trades.set(symbol, { open: false, rows: [], at: 0, loading: false, error: '', seq: 0 });
+    return trades.get(symbol);
+  }
+
+  async function loadTrades(symbol) {
+    const t = tradeState(symbol), seq = ++t.seq;
+    t.loading = true;
+    t.error = '';
+    drawBody();
+    try {
+      const data = await api('gains?symbol=' + encodeURIComponent(symbol));
+      if (seq !== t.seq) return;
+      t.rows = data.items;
+    } catch (e) {
+      if (seq !== t.seq) return;
+      t.error = (e && e.message) || String(e);
+    }
+    t.loading = false;
+    t.at = Date.now();
+    drawBody();
+  }
+
+  function tradesPanel(item) {
+    const t = tradeState(item.symbol);
+    const box = el('div', { class: 'ths-hist' });
+    if (t.loading && !t.rows.length) box.append(el('div', { class: 'ths-muted', text: '读取中…' }));
+    if (t.error) box.append(el('div', { class: 'ths-sig ths-err-text', text: '信号收益历史没读到：' + t.error }));
+    else if (!t.loading && !t.rows.length) box.append(el('div', { class: 'ths-muted', text: '还没有做完的买卖段（要买点之后出现卖点才算一段）。' }));
+    if (t.rows.length) {
+      const head = el('tr', null,
+        el('th', { text: '持仓编号' }), el('th', { text: '开仓/平仓时间' }),
+        el('th', { text: '开仓/平仓价格' }), el('th', { text: '波段收益' }));
+      const body = t.rows.map((r) => el('tr', { class: r.pct > 0 ? 'ths-up' : (r.pct < 0 ? 'ths-down' : '') },
+        el('td', { text: '#' + r.no }),
+        el('td', { text: r.open.slice(5) + ' / ' + r.close.slice(5) }),
+        el('td', { text: r.openPrice + ' / ' + r.closePrice }),
+        el('td', { text: (r.pct > 0 ? '+' : '') + r.pct.toFixed(1) + '%' })));
+      box.append(el('table', { class: 'ths-screen-rows ths-trade-rows' }, head, ...body));
+    }
+    if (!t.loading && Date.now() - t.at > 30000) loadTrades(item.symbol);     // 开着的时候账变了：半分钟内自己刷新
+    return box;
+  }
+
 
   function histState(symbol) {
     if (!hist.has(symbol)) hist.set(symbol, { open: false, range: 'all', page: 0, rows: [], total: 0, more: false, at: 0, loading: false, error: '', seq: 0 });
