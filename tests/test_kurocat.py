@@ -98,16 +98,16 @@ class ReportLinesTests(unittest.TestCase):
             "【10:30 播报】", "入场时间：上午 10:00–11:00 可以找买点",
             "大盘（上证指数）3618.89，跌 0.57%，在 5 日线下方",
             "建议买入：贵州茅台（5日两倍量+大盘资金进场 今天（盘中未确认））",
-            "准备入场：平安银行（刚站上 5 日均线）", "建议减仓：暂时没有", "先观望：上证指数"])
+            "准备入场：平安银行（刚站上 5 日均线）", "建议卖出：暂时没有", "先观望：上证指数"])
         self.assertEqual(lines, [
             "建议买入：贵州茅台（5日两倍量+大盘资金进场 今天（盘中未确认））",
-            "准备入场：平安银行（刚站上 5 日均线）", "先观望：上证指数", "建议减仓：都没有",
+            "准备入场：平安银行（刚站上 5 日均线）", "先观望：上证指数", "建议卖出：都没有",
             "大盘（上证指数）3618.89，跌 0.57%，在 5 日线下方", "入场时间：上午 10:00–11:00 可以找买点"])
 
     def test_empty_buckets_are_merged_into_one_line(self):
         self.assertEqual(kurocat.report_lines(["建议买入：暂时没有", "准备入场：徐工机械（刚站上 5 日均线）",
-                                               "建议减仓：暂时没有", "先观望：长江电力"]),
-                         ["准备入场：徐工机械（刚站上 5 日均线）", "先观望：长江电力", "建议买入、建议减仓：都没有"])
+                                               "建议卖出：暂时没有", "先观望：长江电力"]),
+                         ["准备入场：徐工机械（刚站上 5 日均线）", "先观望：长江电力", "建议买入、建议卖出：都没有"])
 
     def test_alerts_are_shortened(self):
         alerts = [{"side": "buy", "name": "贵州茅台", "rule": "5日两倍量+大盘资金进场", "stage": "盘中", "date": "2026-12-09",
@@ -261,7 +261,7 @@ class FaceTests(unittest.TestCase):
     def test_alerts_use_the_mapped_expression(self):
         self.pet.show_alerts([alert("reduce")], 45)
         self.assertEqual(self.jobs[-1][1:3], ("boop", self.pet._settle))
-        self.assertEqual((self.jobs[-1][3][0], self.jobs[-1][4][0]), ("done", "信号助手"))       # 建议减仓：绿
+        self.assertEqual((self.jobs[-1][3][0], self.jobs[-1][4][0]), ("done", "信号助手"))       # 建议卖出：绿
         self.assertEqual(self.actions, [])                # 提醒本身不碰平时的神情，等气泡收了再说
         self.pet.show_alerts([alert("buy"), alert("drop")], 45)
         self.assertEqual(self.jobs[-1][1], "happy")
@@ -370,7 +370,7 @@ class FaceTests(unittest.TestCase):
         self.assertEqual(self.actions, ["curious"])
 
     def test_old_names_in_saved_settings_still_count(self):
-        """老版本的设置里，建议减仓叫 sell、准备入场叫 watch（用户当时选的表情不能丢）；不认识的档和表情不要。"""
+        """老版本的设置里，建议卖出叫 sell、准备入场叫 watch（用户当时选的表情不能丢）；不认识的档和表情不要。"""
         self.pet.set_faces({"sell": "angry", "watch": "think", "buy": "chin", "nope": "happy", "drop": "睡岗"}, play=False)
         self.assertEqual(self.pet.faces, dict(kurocat.FACES, reduce="angry", ready="think", buy="chin"))
         self.pet.show_alerts([alert("buy"), alert("ready")], 45)

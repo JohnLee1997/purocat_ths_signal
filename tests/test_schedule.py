@@ -160,13 +160,13 @@ class SpeechTests(unittest.TestCase):
             "【15:10 盘后复盘】", "大盘（上证指数）3652.71，涨 0.57%，站在 5 日线上方",
             "今天 1 只涨、2 只跌、1 只平；领涨 贵州茅台 涨 5.20%，领跌 东晶电子 跌 5.10%。",
             "收盘确认的信号：贵州茅台：买入股票；东晶电子：KDJ·金叉；东晶电子：站上20日线",
-            "建议买入：贵州茅台（买入股票 今天）", "建议减仓：东晶电子（准备现金 今天）", "准备入场：都没有",
+            "建议买入：贵州茅台（买入股票 今天）", "建议卖出：东晶电子（准备现金 今天）", "准备入场：都没有",
             "下次取数：明天 09:20 盘前提醒", narrative.RISK])
 
     def test_review_with_nothing_confirmed(self):
         mon = FakeMon(watch((SYMBOL, "贵州茅台")), following="", rest=True)
         lines = narrative.review(mon, at(TODAY, (15, 10)))
-        self.assertEqual(lines[1:5], ["大盘：今天没有行情（休市）", "今天 0 只涨、0 只跌。", "收盘确认的信号：今天没有新成立的", "建议买入、准备入场、建议减仓：都没有"])
+        self.assertEqual(lines[1:5], ["大盘：今天没有行情（休市）", "今天 0 只涨、0 只跌。", "收盘确认的信号：今天没有新成立的", "建议买入、准备入场、建议卖出：都没有"])
         self.assertNotIn("下次取数：", " / ".join(lines))
 
     def test_review_starts_with_the_market_on_the_cat(self):

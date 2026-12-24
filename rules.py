@@ -4,7 +4,7 @@
     EXIST("量能.倍量",5) AND "大盘资金进场.买入股票"
 点选界面只是帮忙把这句表达式拼出来；表达式里的 "指标名.信号名" 引用指标广场里的指标。
 
-方向就是行情里的档。内置的是建议买入 / 准备入场 / 建议减仓三个，还能自己建（自定义名称和颜色，见 Directions）；
+方向就是行情里的档。内置的是建议买入 / 准备入场 / 建议卖出三个（“卖出”以前叫“减仓”），还能自己建（自定义名称和颜色，见 Directions）；
 一只自选最近哪条规则成立过、还在有效期内，在行情里就标成那条规则的方向；哪条都没有就是"先观望"。
 所以行情里的档全部来自「信号」页里看得见的规则。
 """
@@ -18,7 +18,8 @@ import periods
 from formula_lang import FormulaError
 from formula_lang.parser import Assign, Bin, Call, Draw, Ref, Un
 
-SIDES = (("buy", "建议买入"), ("ready", "准备入场"), ("reduce", "建议减仓"))     # 内置的三个方向，代号就是行情里的档；「信号」页上按这个先后排
+SIDES = (("buy", "建议买入"), ("ready", "准备入场"), ("reduce", "建议卖出"))     # 内置的三个方向，代号就是行情里的档；「信号」页上按这个先后排
+_OLD_DEFAULT = {"reduce": "建议减仓"}      # 内置方向换过默认叫法的，老默认名记在这儿（load_sides 迁移用）
 DEFAULT_VALID = {"buy": 3, "ready": 5, "reduce": 3}      # 规则成立之后，再过几根 K 线（差不多就是几个交易日）之内都算这一档
 DEFAULT_COLOR = {"buy": "#ff6c6c", "ready": "#fbbf24", "reduce": "#4ade80"}     # 行情卡片上的标签一直用的颜色
 COLORS = ("#ff6c6c", "#fb923c", "#fbbf24", "#4ade80", "#2dd4bf", "#60a5fa",
@@ -76,14 +77,18 @@ def _valid(value):
 
 def load_sides(settings):
     """所有的方向，按「信号」页上的先后：[{"id", "name", "color", "valid", "builtin"}]。内置的三个一定在（名字、颜色可以是改过的），
-    自己建的排在后面。存在 data/settings.json 的 sides 里；没存过、存坏了，就是默认的。"""
+    自己建的排在后面。存在 data/settings.json 的 sides 里；没存过、存坏了，就是默认的。
+    内置方向换过默认叫法的（建议减仓 → 建议卖出）：存的名字还是老默认的就跟着新默认走，自己另起过的名字不动。"""
     saved = settings.get("sides") if isinstance(settings, dict) else None
     saved = [s for s in saved if isinstance(s, dict) and isinstance(s.get("id"), str)] if isinstance(saved, list) else []
     by_id = {s["id"]: s for s in saved}
     out = []
     for side in default_sides():
         found = by_id.get(side["id"]) or {}
-        out.append(dict(side, name=_name(found.get("name")) or side["name"], color=_color(found.get("color")) or side["color"]))
+        name = _name(found.get("name")) or side["name"]
+        if name == _OLD_DEFAULT.get(side["id"]):          # 存的还是老的默认叫法：没另起过名，跟着新默认走
+            name = side["name"]
+        out.append(dict(side, name=name, color=_color(found.get("color")) or side["color"]))
     for s in saved:
         if s["id"] not in {o["id"] for o in out} and re.fullmatch(r"c\d{1,4}", s["id"]) \
                 and _name(s.get("name")) and _color(s.get("color")):

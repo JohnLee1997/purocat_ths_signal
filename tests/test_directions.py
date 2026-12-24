@@ -37,7 +37,7 @@ class SideDataTests(unittest.TestCase):
         self.assertEqual(rules.load_sides(None), rules.default_sides())
         self.assertEqual(rules.load_sides({"sides": "乱的"}), rules.default_sides())
         self.assertEqual([(s["id"], s["name"], s["color"], s["builtin"]) for s in rules.default_sides()], [
-            ("buy", "建议买入", RED, True), ("ready", "准备入场", AMBER, True), ("reduce", "建议减仓", "#4ade80", True)])
+            ("buy", "建议买入", RED, True), ("ready", "准备入场", AMBER, True), ("reduce", "建议卖出", "#4ade80", True)])
         saved = rules.load_sides({"sides": [{"id": "buy", "name": "做多", "color": BLUE},
                                              {"id": "c1", "name": "回调低吸", "color": GRAY, "valid": 7},
                                              {"id": "nope", "name": "代号不对", "color": RED},
@@ -45,8 +45,16 @@ class SideDataTests(unittest.TestCase):
                                              {"id": "c8", "name": "颜色不对", "color": "#12345g"},
                                              {"id": "c9", "name": "没有颜色"}, "乱的", None]})
         self.assertEqual([(s["id"], s["name"], s["color"], s["valid"], s["builtin"]) for s in saved], [
-            ("buy", "做多", BLUE, 3, True), ("ready", "准备入场", AMBER, 5, True), ("reduce", "建议减仓", "#4ade80", 3, True),
+            ("buy", "做多", BLUE, 3, True), ("ready", "准备入场", AMBER, 5, True), ("reduce", "建议卖出", "#4ade80", 3, True),
             ("c1", "回调低吸", GRAY, 7, False)])                                      # 存坏了的那几项不要，内置的三个一定在
+
+    def test_saved_old_default_label_migrates(self):
+        """内置方向换过默认叫法（建议减仓 → 建议卖出）：存的名字还是老默认的跟着新默认走，另起过的名字不动。"""
+        sides = rules.load_sides({"sides": [{"id": "reduce", "name": "建议减仓", "color": "#4ade80"},
+                                            {"id": "buy", "name": "做多", "color": BLUE}]})
+        self.assertEqual([(s["id"], s["name"]) for s in sides if s["builtin"]],
+                         [("buy", "做多"), ("ready", "准备入场"), ("reduce", "建议卖出")])
+
 
     def test_add_rename_recolor_and_delete(self):
         start = rules.default_sides()
@@ -90,7 +98,7 @@ class DirectionTests(unittest.TestCase):
     def test_what_the_engine_knows_about_directions(self):
         dirs = rules.Directions(self.SIDES)
         self.assertEqual(dirs.ids, ("buy", "ready", "reduce", "c2", "c1"))       # 「信号」页上的先后，也是小猫嘴里念的先后
-        self.assertEqual(dirs.labels, {"buy": "做多", "ready": "准备入场", "reduce": "建议减仓", "c2": "第二", "c1": "回调低吸"})
+        self.assertEqual(dirs.labels, {"buy": "做多", "ready": "准备入场", "reduce": "建议卖出", "c2": "第二", "c1": "回调低吸"})
         self.assertEqual(dirs.colors, dict(rules.DEFAULT_COLOR, buy=RED, c2=GRAY, c1=BLUE))
         self.assertEqual(dirs.custom, ("c2", "c1"))
         self.assertEqual(dirs.priority, ("reduce", "buy", "ready", "c2", "c1"))  # 减仓 > 买入 > 准备入场 > 自己建的（先建的优先）
@@ -108,7 +116,7 @@ class DirectionTests(unittest.TestCase):
         self.assertEqual(rules.side_of({"side": "c9"}, dirs), "buy")               # 那个方向后来删了：当建议买入
         self.assertEqual(rules.validate({"name": "可以", "side": "c1", "expr": "CLOSE>OPEN"}, {}, dirs), [])
         self.assertEqual(rules.validate({"name": "x", "side": "c9", "expr": "1"}, {}, dirs),
-                         ["方向要选做多 / 准备入场 / 建议减仓 / 第二 / 回调低吸"])
+                         ["方向要选做多 / 准备入场 / 建议卖出 / 第二 / 回调低吸"])
         self.assertEqual(rules.validate({"name": "x", "side": "watch", "expr": "1"}, {}, dirs), [])      # 老代号照认
         self.assertEqual(rules.validate({"name": "x", "side": "buy", "expr": "1"}, {}), [])             # 不说有哪些方向：内置的三个
         self.assertEqual(rules.in_window({"side": "c2"}, 7, dirs), True)              # 没设过天数：按这个方向自己的默认值
@@ -149,13 +157,13 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(narrative.summary_line(mon), "目前做多：贵州茅台；回调低吸：平安银行。")
         report = narrative.report(mon, NOW)
         self.assertEqual(report[3:-1], [
-            "做多：贵州茅台（大盘资金进场·买入股票 今天）", "准备入场：暂时没有", "建议减仓：暂时没有",
+            "做多：贵州茅台（大盘资金进场·买入股票 今天）", "准备入场：暂时没有", "建议卖出：暂时没有",
             "回调低吸：平安银行（回调低吸的规则 今天）"])                                  # 内置的空着也说“暂时没有”，自己建的没有票就不提
         self.assertNotIn("第二：", " / ".join(report))
         self.assertEqual(narrative.greeting(mon), ["我来了，正在盯着 贵州茅台、平安银行、东晶电子。", "目前做多：贵州茅台；回调低吸：平安银行。",
                                                    narrative.RISK])
         self.assertEqual(narrative._directions(mon), [
-            "做多：贵州茅台（大盘资金进场·买入股票 今天）", "回调低吸：平安银行（回调低吸的规则 今天）", "准备入场、建议减仓：都没有"])
+            "做多：贵州茅台（大盘资金进场·买入股票 今天）", "回调低吸：平安银行（回调低吸的规则 今天）", "准备入场、建议卖出：都没有"])
 
     @staticmethod
     def facts(info, explain_on=False):
@@ -309,12 +317,12 @@ class FaceTests(unittest.TestCase):
 
     def test_rows_follow_the_names(self):
         self.assertEqual(kurocat.alert_kinds(self.DIRS), [
-            ("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议减仓信号"), ("drop", "当日大跌"), ("event", "指标事件"),
+            ("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议卖出信号"), ("drop", "当日大跌"), ("event", "指标事件"),
             ("c1", "「回调低吸」信号")])
         renamed = rules.load_directions({"sides": [{"id": "buy", "name": "做多"}]})
         self.assertEqual(kurocat.alert_kinds(renamed)[:1], [("buy", "做多信号")])
         self.assertEqual(kurocat.rest_kinds(renamed)[0], ("state_buy", "有自选做多"))
-        self.assertEqual(kurocat.alert_kinds(), [("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议减仓信号"),
+        self.assertEqual(kurocat.alert_kinds(), [("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议卖出信号"),
                                                  ("drop", "当日大跌"), ("event", "指标事件")])
 
 

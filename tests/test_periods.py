@@ -176,9 +176,9 @@ class SpeechTests(unittest.TestCase):
         classes = {"sh600519": {"side": "buy", "reason": "买入股票 今天（日线+周线）"}}
         self.assertEqual(narrative.mode_report(FakeMon("short+mid", classes)), [
             "当前我们进入了短线加中长线状态，日线和周线同一周都成立才算信号。", "大盘：暂时取不到上证指数",
-            "建议买入：贵州茅台（买入股票 今天（日线+周线））", "准备入场、建议减仓：都没有",
+            "建议买入：贵州茅台（买入股票 今天（日线+周线））", "准备入场、建议卖出：都没有",
             "技术分析不代表未来收益，股市有风险，入市需谨慎"])
-        self.assertEqual(narrative.mode_report(FakeMon("mid"))[2:], ["建议买入、准备入场、建议减仓：都没有", narrative.RISK])
+        self.assertEqual(narrative.mode_report(FakeMon("mid"))[2:], ["建议买入、准备入场、建议卖出：都没有", narrative.RISK])
         self.assertEqual(narrative.mode_report(FakeMon())[:1], ["当前我们进入了短线状态，所有信号按日线算。"])
 
     def test_greeting_mentions_the_period(self):

@@ -62,7 +62,7 @@ class SideTests(unittest.TestCase):
         self.assertEqual([side for side, _ in rules.SIDES], ["buy", "ready", "reduce"])
         for side, label in rules.SIDES:
             self.assertEqual(narrative.LABELS[side], label)        # 「信号」页里的方向，叫法和颜色就是行情里的档
-        self.assertEqual(rules.side_label("reduce"), "建议减仓")
+        self.assertEqual(rules.side_label("reduce"), "建议卖出")
         self.assertEqual(rules.side_label("没有这个"), "没有这个")
 
     def test_old_names_are_understood(self):
@@ -93,7 +93,7 @@ class SideTests(unittest.TestCase):
 
     def test_effect_sentence(self):
         self.assertEqual(rules.effect({"side": "ready", "valid": 5}), "成立后 5 个交易日内都算「准备入场」")
-        self.assertEqual(rules.effect({"side": "reduce"}), "成立后 3 个交易日内都算「建议减仓」")
+        self.assertEqual(rules.effect({"side": "reduce"}), "成立后 3 个交易日内都算「建议卖出」")
         self.assertEqual(rules.effect({"side": "ready", "valid": 0}), "只在成立的那天算「准备入场」")
 
     def test_default_rules(self):
@@ -129,7 +129,7 @@ class SideTests(unittest.TestCase):
     def test_validate_checks_direction_and_days(self):
         rule = {"name": "放量", "side": "buy", "expr": '"量能.倍量"'}
         self.assertEqual(rules.validate(rule, LIBRARY), [])
-        self.assertEqual(rules.validate(dict(rule, side="不认识"), LIBRARY), ["方向要选建议买入 / 准备入场 / 建议减仓"])
+        self.assertEqual(rules.validate(dict(rule, side="不认识"), LIBRARY), ["方向要选建议买入 / 准备入场 / 建议卖出"])
         self.assertEqual(rules.validate(dict(rule, valid=121), LIBRARY), ["有效天数要是 0 到 120 之间的整数"])
         self.assertEqual(rules.validate(dict(rule, valid="5"), LIBRARY), ["有效天数要是 0 到 120 之间的整数"])
         self.assertEqual(rules.validate(dict(rule, side="watch", valid=0), LIBRARY), [])     # 老代号、只在成立那天：都认

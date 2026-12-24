@@ -267,7 +267,7 @@ class WebUITests(unittest.TestCase):
                                                                       "count": "个交易日", "only": "规则成立的那天"}))
         self.assertEqual(state["sides"], [{"id": "buy", "label": "建议买入", "color": "#ff6c6c", "valid": 3, "builtin": True},
                                           {"id": "ready", "label": "准备入场", "color": "#fbbf24", "valid": 5, "builtin": True},
-                                          {"id": "reduce", "label": "建议减仓", "color": "#4ade80", "valid": 3, "builtin": True}])
+                                          {"id": "reduce", "label": "建议卖出", "color": "#4ade80", "valid": 3, "builtin": True}])
         self.assertEqual((len(state["colors"]), state["nameMax"]), (10, 8))
         self.assertEqual(first["color"], "#ff6c6c")                    # 行情里归到哪一档：名字和颜色跟着方向走
         self.assertEqual((first["code"], first["label"], first["pinned"]), ("600519", "建议买入", False))
@@ -367,7 +367,7 @@ class WebUITests(unittest.TestCase):
         data = self.ok("/api/sides/save", {"side": {"id": "buy", "name": "做多", "color": "#fb923c"}})
         self.assertEqual(data["sides"][0], {"id": "buy", "label": "做多", "color": "#fb923c", "valid": 3, "builtin": True})
         state = self.get("/api/state")
-        self.assertEqual(state["labels"], {"buy": "做多", "ready": "准备入场", "reduce": "建议减仓", "c1": "回调低吸", "watch": "先观望"})
+        self.assertEqual(state["labels"], {"buy": "做多", "ready": "准备入场", "reduce": "建议卖出", "c1": "回调低吸", "watch": "先观望"})
         self.assertEqual(state["order"], ["buy", "ready", "reduce", "c1", "watch"])
         self.assertEqual((state["rules"][1]["sideLabel"], state["rules"][1]["sideColor"]), ("做多", "#fb923c"))
         self.assertEqual(state["rules"][1]["effect"], "成立后 3 个交易日内都算「做多」")
@@ -390,7 +390,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual((code, data["errors"]), (200, []))
         rule["side"] = "c2"
         code, data = self.post("/api/rules/validate", {"rule": rule})
-        self.assertEqual(data["errors"], ["方向要选做多 / 准备入场 / 建议减仓 / 回调低吸"])
+        self.assertEqual(data["errors"], ["方向要选做多 / 准备入场 / 建议卖出 / 回调低吸"])
         self.ok("/api/rules/save", {"rule": dict(rule, side="c1"), "index": 0})
         self.store.save_rules(self.store.rules())                                    # 引擎那边也要知道规则变了
         code, data = self.post("/api/sides/delete", {"id": "c1"})
@@ -598,7 +598,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(self.get("/api/state")["rules"][-1]["valid"], 5)
         self.ok("/api/rules/save", {"rule": dict(plain, side="watch", valid=2), "index": -1})   # 老代号
         self.assertEqual(self.get("/api/state")["rules"][-1]["side"], "ready")
-        for bad, error in ((dict(rule, side="nope"), "方向要选建议买入 / 准备入场 / 建议减仓"),
+        for bad, error in ((dict(rule, side="nope"), "方向要选建议买入 / 准备入场 / 建议卖出"),
                            (dict(rule, valid=-1), "有效天数要是 0 到 120 之间的整数"),
                            (dict(rule, valid=121), "有效天数要是 0 到 120 之间的整数"),
                            (dict(rule, valid="5"), "有效天数要是 0 到 120 之间的整数"),
@@ -714,7 +714,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(remind["expressions"][0], ["", "不做表情"])
         self.assertEqual([k for k, _ in remind["restKinds"]], ["state_buy", "state_down", "state_calm"])
         self.assertEqual(remind["alertKinds"], [["buy", "建议买入信号"], ["ready", "准备入场信号"],
-                                                ["reduce", "建议减仓信号"], ["drop", "当日大跌"], ["event", "指标事件"]])
+                                                ["reduce", "建议卖出信号"], ["drop", "当日大跌"], ["event", "指标事件"]])
         self.assertEqual(sorted(remind["faces"]), sorted(kurocat.FACES))
         self.assertEqual(remind["alertIndicators"], [])
         self.assertFalse(any(x["alert"] for x in self.get("/api/state")["library"]))
@@ -754,7 +754,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual((faces["reduce"], faces["buy"], "nope" in faces), ("boop", "curious", False))
 
     def test_old_expression_names_are_kept(self):
-        """老版本的设置里建议减仓叫 sell、准备入场叫 watch：用户当时选的表情不能丢，之后一存就换成新的叫法。"""
+        """老版本的设置里建议卖出叫 sell、准备入场叫 watch：用户当时选的表情不能丢，之后一存就换成新的叫法。"""
         settings = self.store.settings()
         settings["expressions"] = {"buy": "happy", "sell": "chin", "watch": "think", "drop": "dizzy", "event": "curious",
                                    "state_buy": "happy", "state_down": "angry", "state_calm": ""}
@@ -1248,7 +1248,7 @@ class PortfolioRoutesTests(unittest.TestCase):
 
 
 class GainTests(WebUITests):
-    """行情卡片上的「信号段落盈亏」：买点（建议买入）→ 卖点（建议减仓）或到现在。"""
+    """行情卡片上的「信号段落盈亏」：买点（建议买入）→ 卖点（建议卖出）或到现在。"""
 
     def setUp(self):
         from unittest import mock

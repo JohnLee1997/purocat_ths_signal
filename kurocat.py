@@ -68,7 +68,7 @@ EXPRESSIONS = (("", "不做表情"), ("happy", "开心"), ("curious", "好奇"),
 FACES = {"buy": "happy", "ready": "curious", "reduce": "boop", "drop": "dizzy", "event": "curious",
          "state_buy": "happy", "state_down": "sleep", "state_calm": ""}
 LEGACY_FACES = {"sell": "reduce", "watch": "ready"}       # 老设置文件里的叫法：卖出 → 建议减仓，关注 → 准备入场
-ALERT_KINDS = (("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议减仓信号"), ("drop", "当日大跌"),
+ALERT_KINDS = (("buy", "建议买入信号"), ("ready", "准备入场信号"), ("reduce", "建议卖出信号"), ("drop", "当日大跌"),
                ("event", "指标事件"))
 REST_KINDS = (("state_buy", "有自选建议买入"), ("state_down", "大盘在下跌状态"), ("state_calm", "其余时间"))
 ALERT_ORDER = ("buy", "reduce", "drop", "event", "ready")        # 一批提醒里有好几种时，按这个先后挑表情

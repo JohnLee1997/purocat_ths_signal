@@ -448,9 +448,9 @@
     if (open && why) card.append(el('div', { class: 'ths-sig', text: why }));
     card.append(el('div', { class: 'ths-sig', text: '最新信号：' + (item.signal || (noIndicators ? '「指标」页一个都没勾，看不到信号' : '最近 10 根 K 线上没有出过指标信号')) }));
     if (item.gain) card.append(el('div', { class: 'ths-sig' },
-      el('span', { text: '信号盈亏：' + item.gain.text + ' ' }),
+      el('span', { text: (item.gain.open ? '信号持仓中：' : '信号盈亏：') + item.gain.text + ' ' }),
       el('span', { class: colored(item.gain.pct),
-        text: (item.gain.pct > 0 ? '+' : '') + item.gain.pct.toFixed(1) + '%' + (item.gain.open ? '（还拿着，跟着现价走）' : '') })));
+        text: (item.gain.pct > 0 ? '+' : '') + item.gain.pct.toFixed(1) + '%' + (item.gain.open ? '（跟着现价走）' : '') })));
     if (item.winrate) card.append(el('div', { class: 'ths-sig' },
       el('span', { text: '信号胜率：' + item.winrate.win + '/' + item.winrate.total + ' 段赚 ' }),
       el('span', { class: colored(item.winrate.rate - 50), text: item.winrate.rate + '%' })));
@@ -1410,6 +1410,11 @@
   function rulesView() {
     const box = el('div', { class: 'ths-view' }, picker(), trialBox());
     if (state.modes) box.append(modeCard());         // 信号助手还没更新到带「总信号」的那一版：没有这一项，页面和原来一样
+    box.append(el('section', { class: 'menu-card' }, title('方向'),
+      el('div', { class: 'ths-tip', text: '内置的建议买入 / 准备入场 / 建议卖出能改名换色，不能删；自己建的能改也能删（有规则在用的先改那些规则的方向）。' }),
+      el('div', { class: 'ths-btns' },
+        mini('管理方向', () => openSideForm(true)))));
+    box.append(sideForm && !ruleEdit ? sideFormCard(null) : null);   // 不进规则编辑也能改方向、删自己建的方向
     if (!state.rules.length) box.append(el('div', { class: 'wardrobe-status-msg', text: '还没有规则。每只自选归到哪一档，全看这里的规则：哪条最近成立过、还在有效期内，行情里就标成那条规则的方向；都没有就是先观望。' }));
     state.rules.forEach((rule, index) => {
       const on = rule.enabled !== false;
@@ -1689,16 +1694,18 @@
           return;
         }
         if (!saved) throw new Error('信号助手没把这个方向存上');
-        R.side = saved.id;
-        if (!R.validTouched) R.valid = saved.valid;   // 新建的规则还没手动改过天数：跟着这个方向的默认值走
+        if (R) {
+          R.side = saved.id;
+          if (!R.validTouched) R.valid = saved.valid;   // 新建的规则还没手动改过天数：跟着这个方向的默认值走
+        }
         sideForm = null;
-        say(known ? '已保存' : '建好了，这条规则的方向就是它', 'ok');
+        say(known ? '已保存' : (R ? '建好了，这条规则的方向就是它' : '建好了'), 'ok');
       }) }, known ? '保存' : '用这个方向'));
     }
     if (known && !known.builtin) {
       buttons.append(dangerButton('side:' + known.id, async () => {
         await api('sides/delete', { id: known.id });
-        if (R.side === known.id) {                   // 这条规则正用着它：先回到建议买入，让人再挑一个
+        if (R && R.side === known.id) {              // 这条规则正用着它：先回到建议买入，让人再挑一个
           R.side = 'buy';
           if (!R.validTouched) R.valid = defaultValid('buy');
         }
@@ -2132,7 +2139,7 @@
     box.append(el('section', { class: 'menu-card' }, title('其他'),
       el('div', { class: 'setting-row' },
         el('label', { class: 'setting-label', text: '信号周期测算' }), spanSelect),
-      el('div', { class: 'ths-tip', text: '换了买入 / 卖出（建议买入 / 建议减仓）的规则，或者换了这个周期，就把该方向的信号历史整个删掉，按现行规则在这段周期里重新算一遍——行情页的信号盈亏、信号胜率跟着新账走。' }),
+      el('div', { class: 'ths-tip', text: '换了买入 / 卖出（建议买入 / 建议卖出）的规则，或者换了这个周期，就把买卖两边的信号历史整个删掉，按现行规则在这段周期里重新算一遍——行情页的信号盈亏、信号胜率跟着新账走。' }),
       toggle('开机自动启动', state.autostart, '开机登录后自己启动信号助手（和小猫）', () => settle(async () => {
         await api('autostart', { on: !state.autostart });
         await new Promise((resolve) => setTimeout(resolve, 400));     // 注册表是主线程改的，等它一下再回来看

@@ -48,7 +48,7 @@ HISTORY_PAGE = 10                # 行情卡片下面的“信号历史”：一
 HISTORY_RANGES = ("today", "week", "month", "all")      # 它的四个时段：今天 / 本周 / 本月 / 全部
 SPAN_DAYS = {"week": 7, "month": 31, "quarter": 92, "year": 366}        # 「信号周期测算」：回算多远
 SPAN_LABELS = {"week": "1周", "month": "1月", "quarter": "1季", "year": "1年"}
-SIDE_TEXT = {"buy": "建议买入", "ready": "准备入场", "reduce": "建议减仓", "event": "指标信号", "drop": "大跌"}   # 提醒记录里的方向怎么说
+SIDE_TEXT = {"buy": "建议买入", "ready": "准备入场", "reduce": "建议卖出", "event": "指标信号", "drop": "大跌"}   # 提醒记录里的方向怎么说
 MAX_MINUTES = 30                 # 「多股同列」一次最多给几只的分时线
 
 

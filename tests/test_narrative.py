@@ -80,10 +80,10 @@ class SpeechTests(unittest.TestCase):
                        B: {"side": "watch", "reason": "当前没有任何信号"},
                        C: {"side": "reduce", "reason": "大盘资金进场·见顶清仓 昨天"}})
         mon.items = watch((A, "贵州茅台"), (B, "平安银行"), (C, "东晶电子"))
-        self.assertEqual(narrative.summary_line(mon), "目前建议买入：贵州茅台；建议减仓：东晶电子。")
+        self.assertEqual(narrative.summary_line(mon), "目前建议买入：贵州茅台；建议卖出：东晶电子。")
         report = narrative.report(mon, NOW)
         self.assertEqual(report[3:-1], [
-            "建议买入：贵州茅台（大盘资金进场·买入股票 今天）", "准备入场：暂时没有", "建议减仓：东晶电子（大盘资金进场·见顶清仓 昨天）"])
+            "建议买入：贵州茅台（大盘资金进场·买入股票 今天）", "准备入场：暂时没有", "建议卖出：东晶电子（大盘资金进场·见顶清仓 昨天）"])
         self.assertEqual(report[-1], narrative.RISK)
         self.assertNotIn("先观望", " / ".join(report))
 
@@ -102,7 +102,7 @@ class SpeechTests(unittest.TestCase):
         mon.items = watch((A, "贵州茅台"), (B, "平安银行"), (C, "东晶电子"), (INDEX, "上证指数"))
         self.assertEqual(narrative.report(mon, NOW)[3:-1], [
             "建议买入：贵州茅台、平安银行、上证指数（%s）、东晶电子（大盘资金进场·买入股票 今天）" % reason,
-            "准备入场：暂时没有", "建议减仓：暂时没有"])
+            "准备入场：暂时没有", "建议卖出：暂时没有"])
         self.assertEqual(narrative.mode_report(mon)[2], "建议买入：贵州茅台、平安银行、上证指数（%s）、东晶电子（大盘资金进场·买入股票 今天）" % reason)
 
 

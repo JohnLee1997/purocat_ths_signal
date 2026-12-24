@@ -215,7 +215,7 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(self.store.alerts()["history"], [])
         self.assertEqual(self.spoken, [("mode", [
             "当前我们进入了中长线状态，所有信号按周线算。", "大盘：暂时取不到上证指数",
-            "建议买入：贵州茅台（测试规则 上周）", "准备入场、建议减仓：都没有", "技术分析不代表未来收益，股市有风险，入市需谨慎"])])
+            "建议买入：贵州茅台（测试规则 上周）", "准备入场、建议卖出：都没有", "技术分析不代表未来收益，股市有风险，入市需谨慎"])])
         self.assertFalse(self.mon._mode_pending)
         self.at("2026-12-07 10:00")                                   # 之后再算：和平常一样，不重复播报
         self.assertEqual(len(self.spoken), 1)
