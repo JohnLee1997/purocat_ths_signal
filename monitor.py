@@ -60,7 +60,7 @@ def step(value, steps, fallback):
 class Monitor:
     def __init__(self, store, cfg, dry_run=False, log=print):
         self.store, self.cfg, self.dry_run, self.log = store, cfg, dry_run, log
-        self.archive = screener.Archiver(store, log=log)     # 每天收盘后把 data/bars 的 K 线存档补到最新
+        self.archive = screener.Archiver(store, log=log, notify=self._archive_spoken)     # 每天收盘后把 data/bars 的 K 线存档补到最新；补完小猫说一声
         self.listeners = {}
         saved, saved_at = self._load_quotes()
         self.last_quotes = saved           # 代码 → quotes.Quote（多带上证指数，播报里说大盘用）；重启时先带着上次存的那批
@@ -946,6 +946,10 @@ class Monitor:
         if final:
             self.store.append_report(" / ".join(lines), now)      # 播报记录里留一份
         return lines
+
+    def _archive_spoken(self, text):
+        """K 线存档跑完了（「设置」页点的补档、或收盘后自动那一回）：小猫说一声。"""
+        self._speak([text], self.cfg.getint("pet", "chat_seconds", fallback=16), "chat")
 
     def _holdings_due(self, now, live, plan):
         """模拟持仓的盈亏提醒该说了没有：收盘后说一段今天的总结（和盘后复盘同一个钟点，等它说完再说，半小时内开着就算数）；

@@ -97,6 +97,7 @@ class WebUI(QObject):
     autostart = pyqtSignal(bool)         # 「设置」页里的"开机自动启动"
     quit_app = pyqtSignal()              # 「提醒」页里的"退出"
     holdings_now = pyqtSignal()          # 模拟持仓板块上的「让小猫说一遍」：主线程里跑 PetApp.say_holdings()
+    save_file = pyqtSignal(str, object)  # 「导出（zip）」打包完成（文件名、zip 字节）：主线程里弹系统保存窗口，选哪儿存哪儿
 
     def __init__(self, store, monitor, log=print, port=PORT, autostart=None, ai=None, portfolio=None):
         super().__init__()
@@ -107,6 +108,7 @@ class WebUI(QObject):
         self.screen = screener.Runner(store, log=log)         # 选股：自己的后台线程，一次跑一个
         self.archive = getattr(monitor, "archive", None) or screener.Archiver(store, log=log)   # 每天自动补 K 线存档
         self._gain_key, self._gain_segs, self._gain_bars = None, {}, {}   # 行情卡的信号段落盈亏：段落配对缓存、当天的 K 线
+        self._export = {"running": False, "done": 0, "total": 0, "note": ""}   # 「导出（zip）」后台打包的进度（设置页用进度条看）
         self.lock = threading.RLock()    # store 的读改写没有锁，网页这条线上的都串起来
         self._focus_at = 0.0
         self._classifying, self._classified_at = False, 0.0
@@ -1267,6 +1269,57 @@ class WebUI(QObject):
             raise ValueError("本地还没有 K 线缓存：先让小猫取过数、或跑过一回选股，再导出。")
         return "K线数据-%s.zip" % dt.date.today().strftime("%Y%m%d"), buf.getvalue()
 
+    def export_status(self):
+        return dict(self._export)
+
+    def start_export(self):
+        """「导出（zip）」按钮：后台打包（页面用进度条看进度），打完弹系统保存窗口选存哪儿。"""
+        if self._export["running"]:
+            return {"note": "正在打包呢，等它一下……"}
+        self._export = {"running": True, "done": 0, "total": 0, "note": "正在打包……"}
+        threading.Thread(target=self._export_work, daemon=True, name="bars-export").start()
+        return {"note": "开始打包，打完会弹出保存窗口，选个地方存……"}
+
+    def _export_work(self):
+        import io
+        import zipfile
+        try:
+            try:
+                cached = sorted(fn for fn in os.listdir(quotes.CACHE_DIR) if fn.endswith(".csv"))
+            except OSError:
+                cached = []
+            self._export["total"] = len(cached)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for i, fn in enumerate(cached):
+                    zf.write(os.path.join(quotes.CACHE_DIR, fn), fn)
+                    self._export["done"] = i + 1
+                stocklist = os.path.join(self.store.root, "stocklist.json")
+                if os.path.isfile(stocklist):
+                    zf.write(stocklist, "stocklist.json")
+            if not cached:
+                self._export = {"running": False, "done": 0, "total": 0,
+                                "note": "本地还没有 K 线缓存：先让小猫取过数、或跑过一回选股，再导出。"}
+                return
+            self.save_file.emit("K线数据-%s.zip" % dt.date.today().strftime("%Y%m%d"), buf.getvalue())
+            self._export = {"running": False, "done": len(cached), "total": len(cached),
+                            "note": "打包完成：弹出了保存窗口，选个地方存就行。"}
+        except Exception as e:  # noqa: BLE001
+            self._export = {"running": False, "done": 0, "total": 0, "note": "导出失败：%s" % e}
+
+    def note_export(self, path):
+        """系统保存窗口关了：主线程回个话（path 是 None 就是点了取消）。"""
+        if not self._export["running"]:
+            self._export["note"] = ("已保存到 " + path) if path else "没有保存（窗口里点了取消）。"
+
+    def data_jobs(self):
+        """设置页 1.5 秒问一回的两件事：补档、导出，各自的进度。"""
+        try:
+            archive = self.archive.status()
+        except Exception:  # noqa: BLE001 - 状态拿不到也不挡着另一件
+            archive = None
+        return {"archive": archive, "export": self.export_status()}
+
     def import_bars(self, data):
         """导入 K 线、补齐缺的那几天。收本页自己导出的 zip（base64），或者若干 csv 的文字。
         文件名认 <代码>.raw.csv / <代码>.qfq.csv；只补本地没有的日期，已有的数不动。"""
@@ -1402,6 +1455,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(owner.state)
         if path == "/api/screen/status":     # 选股跑着的时候页面隔一两秒问一次进度
             return self._run(owner.screen_status)
+        if path == "/api/data/jobs":         # 设置页「K线数据」：补档/导出的进度，跑着的时候 1.5 秒问一回
+            return self._run(owner.data_jobs)
         if path == "/api/data/export":       # K 线缓存打包下载（设置页「K线数据」）
             try:
                 name, blob = owner.export_bars()
@@ -1500,6 +1555,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.import_bars(data))
         if path == "/api/data/archive":                  # K 线存档：重试失败的 / 立即补到最新
             return self._run(lambda: owner.archive_bars())
+        if path == "/api/data/export":                   # 「导出（zip）」：后台打包＋弹系统保存窗（GET 那个是整包直接下载，留给浏览器用）
+            return self._run(lambda: owner.start_export())
         if path == "/api/trial/indicator":
             return self._run(lambda: owner.trial_indicator(str(data.get("name", "")), str(data.get("symbol", ""))))
         if path == "/api/expr":

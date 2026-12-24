@@ -453,6 +453,24 @@ class ArchiverTests(Base):
             self.assertIsNotNone(arch._thread)
             arch._thread.join(10)
 
+    def test_notify_on_done_and_running_totals(self):
+        """补完了让小猫说一声；跑着的时候进度里带着总数，进度条才有刻度。"""
+        said = []
+        arch = screener.Archiver(self.store, log=lambda text: None, notify=said.append)
+        last = KDATA["sh000001"][-1].date
+        screener._save_cache(screener._cache_path("sh600001", "raw"), KDATA["sh600001"][:N - 40])
+        with mock.patch.object(sources, "fetch_kline", self.fake_kline), \
+                mock.patch.object(quotes, "_expected_last", lambda n=None: last):
+            arch.start()
+            arch._thread.join(10)
+        self.assertEqual(len(said), 1)
+        self.assertIn("补好", said[0])
+        arch.progress = {"done": 3, "total": 9}
+        arch._thread = mock.Mock(**{"is_alive.return_value": True})
+        self.assertEqual((arch.status()["running"], arch.status()["done"], arch.status()["total"]), (True, 3, 9))
+        arch._thread = None
+        self.assertEqual(arch.status()["total"], 1)          # 不跑了：总数按记档那份（这一轮就 1 只）
+
 
 class ApiTests(Base):
     def setUp(self):
@@ -560,6 +578,35 @@ class ApiTests(Base):
         self.assertEqual(data["added"], 2)
         bad = self.call("POST", "/api/data/import", {"files": [{"name": "随便.csv", "text": "x"}]})
         self.assertFalse(bad["ok"])
+
+    def test_export_job_and_data_jobs_route(self):
+        """「导出（zip）」走后台任务：进度从 /api/data/jobs 看，打完发信号让主线程弹系统保存窗。"""
+        import io
+        import zipfile
+        screener._save_cache(os.path.join(self.quotes_dir, "sh600001.raw.csv"), fake_daily("x"))
+        got = []
+        from PyQt5.QtCore import Qt
+        # 真实运行时主线程有 Qt 事件循环、排队送达 PetApp；测试里没有循环，直连收
+        self.ui.save_file.connect(lambda name, blob: got.append((name, blob)), Qt.DirectConnection)
+        data = self.ok("/api/data/export")
+        self.assertIn("打包", data["note"])
+        for _ in range(200):                                  # 后台打包：等它跑完
+            jobs = self.get("/api/data/jobs")
+            if not jobs["export"]["running"]:
+                break
+            time.sleep(0.05)
+        self.assertFalse(jobs["export"]["running"])
+        self.assertEqual(jobs["export"]["total"], 1)
+        self.assertIn("archive", jobs)                        # 补档进度从同一个口给
+        self.assertEqual(len(got), 1)                         # 打包完成：主线程拿去弹保存窗的那一份
+        name, blob = got[0]
+        self.assertEqual(name, "K线数据-%s.zip" % dt.date.today().strftime("%Y%m%d"))
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            self.assertIn("sh600001.raw.csv", zf.namelist())
+        self.ui.note_export("D:/somewhere/x.zip")             # 保存窗口关了：结果写回进度，页面看得到
+        self.assertIn("D:/somewhere/x.zip", self.get("/api/data/jobs")["export"]["note"])
+        self.ui.note_export(None)
+        self.assertIn("取消", self.get("/api/data/jobs")["export"]["note"])
 
     def test_archive_state_and_retry_route(self):
         data = self.get("/api/state")

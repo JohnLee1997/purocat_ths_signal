@@ -435,9 +435,10 @@ class Archiver:
     周线、月线、季线、年线都从日线合成，日线补好了它们自然就是新的。哪只补不上记在
     data/bars-archive.json，「设置」页看得见，点一下就只重试那几只。"""
 
-    def __init__(self, store, log=None):
+    def __init__(self, store, log=None, notify=None):
         self.store = store
         self.log = log or (lambda text: None)
+        self.notify = notify or (lambda text: None)     # 跑完了让小猫说一声（monitor 给的）
         self.path = os.path.join(store.root, "bars-archive.json")
         self._thread = None
         self._lock = threading.Lock()
@@ -465,6 +466,8 @@ class Archiver:
         st = self._read()
         st["running"] = bool(self._thread and self._thread.is_alive())
         st["done"] = self.progress.get("done", st["total"] if not st["running"] else 0)
+        if st["running"] and self.progress.get("total"):   # 跑着的时候总数跟着这一轮走（磁盘上那份是上一回的）
+            st["total"] = self.progress["total"]
         return st
 
     def maybe_daily(self, now=None):
@@ -522,6 +525,7 @@ class Archiver:
         for kinds in by_sym.values():
             kinds.sort(key=lambda k: 0 if k == "raw" else 1)
         failed, box, lock = {}, {"done": 0}, threading.Lock()
+        self.progress = {"done": 0, "total": len(by_sym)}   # 进度条有总数了（设置页 1.5 秒问一回）
 
         def job(item):
             symbol, kinds = item
@@ -549,10 +553,14 @@ class Archiver:
         if failed and len(failed) > max(3, len(files) // 3):
             self.log("K 线存档：%d/%d 个文件没补上，多半是网络的事，下次再自动试。" % (len(failed), len(files)))
             self.progress = {"done": 0}
+            self.notify("K 线存档这次没补成，多半是网络的事，下次自动再试。")
             return
         self._write({"at": expect, "atTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
                      "total": len(by_sym), "failed": failed})      # total 按代码数：和进度同一个口径
         self.progress = {"done": len(by_sym)}
-        self.log("K 线存档补到 %s：%d 个文件（%d 只）%s。" % (
+        text = "K 线存档补到 %s：%d 个文件（%d 只）%s。" % (
             expect, len(files), len(by_sym),
-            "，%d 只没补上（设置页可重试）" % len(failed) if failed else ""))
+            "，%d 只没补上（设置页可重试）" % len(failed) if failed else "")
+        self.log(text)
+        self.notify(("K 线存档补好了，%d 只都到 %s 了%s" % (len(by_sym), expect,
+                    "，另外 %d 只没补上，设置页能重试。" % len(failed) if failed else "。")))

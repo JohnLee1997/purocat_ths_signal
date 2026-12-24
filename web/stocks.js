@@ -47,6 +47,7 @@
   let screenEdit = null;                  // null = 没在建/编辑选股；否则见 screenDraft（字段都记在里面，重画不丢）
   const screenUI = { poll: null, checked: new Set() };     // 选股：进度轮询的句柄、结果表里勾了哪些
   const barsUI = { text: '', ok: true, timer: null };      // 「K线数据」卡里那行提示：记在模块里，页面几秒一重画也丢不了
+  const jobsUI = { poll: null, archive: null, export: null };   // 补档/导出的进度：跑着的时候 1.5 秒问一回 /api/data/jobs
   let ruleEdit = null;                    // null = 没在编辑规则；见 openRule
   let confirmKey = '';                    // 删除按钮点第一下变成"确认删除？"
   let srcUI = freshSource();               // 「设置」里添加数据源的表单写到哪儿了；open = 表单露不露着
@@ -299,6 +300,9 @@
     if (state && symbol && !state.watchlist.some((w) => w.symbol === symbol)) symbol = '';
     if (state && state.screens && state.screens.progress && state.screens.progress.running && !screenUI.poll) {
       startScreenPoll();                  // 页面重开的时候选股还在跑：把进度接上
+    }
+    if (state && state.bars && state.bars.archive && state.bars.archive.running && !jobsUI.poll) {
+      startJobsPoll();                    // 补档也还在跑：进度条接上（导出是点按钮那一下自己接的）
     }
     drawTop();
     drawBody();
@@ -1438,6 +1442,23 @@
     }, 1500);
   }
 
+  function startJobsPoll() {              // 补档/导出：跑着的时候 1.5 秒问一回进度，画在「K线数据」卡里
+    clearInterval(jobsUI.poll);
+    jobsUI.poll = setInterval(async () => {
+      let j = null;
+      try { j = await api('data/jobs'); } catch (e) { return; }   // 这一下没问上：等下个节拍
+      jobsUI.archive = j.archive;
+      jobsUI.export = j.export;
+      if (!(j.archive && j.archive.running) && !(j.export && j.export.running)) {
+        clearInterval(jobsUI.poll);
+        jobsUI.poll = null;
+        drawBody();                      // 跑完了：把最后那行结果（保存到哪儿了/补到哪天了）画出来
+        return;
+      }
+      if (view === 'settings' && !busy) drawBody();
+    }, 1500);
+  }
+
   // ---------- 卡片折叠：所有页面的卡片都能像 KuroCat 自己的面板那样收起、展开 ----------
   function applyFolds() {
     if (!body) return;
@@ -2132,7 +2153,8 @@
   // 这张卡上三个按钮的提示都写在本卡里面（不打到页面顶上去）
   function barsCard() {
     if (!state.bars) return null;
-    const A = state.bars.archive;
+    const A = jobsUI.archive || state.bars.archive;      // 轮询里的进度比 /api/state 那份新，跑着的时候以它为准
+    const E = jobsUI.export;                             // 导出任务（POST /api/data/export 起的那个）
     const result = el('div', { class: 'ths-sig ths-bars-note' + (barsUI.text && !barsUI.ok ? ' ths-err-text' : '') },
       barsUI.text);
     const tell = (text, ok) => {                       // 卡内提示（记在模块里，页面重画也留着）：出错的留着，办成了的过几秒淡出
@@ -2169,8 +2191,10 @@
       picked.value = '';
     }));
     const bad = A ? Object.keys(A.failed || {}).length : 0;
+    const bar = (done, total) => el('div', { class: 'ths-bar' },
+      el('div', { class: 'ths-bar-in', style: 'width:' + (total ? Math.min(100, Math.round((done || 0) * 100 / total)) : 0) + '%' }));
     const archLine = A ? (A.running
-      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 只……（这一页过一会儿会自己刷新）'
+      ? '每日存档：正在补 ' + (A.done || 0) + '/' + (A.total || '?') + ' 只……'
       : '每日存档：收盘后自动补到最新' + (A.at ? '（已补到 ' + A.at + (A.atTime ? ' ' + A.atTime : '') + '）' : '') +
         (bad ? '，有 ' + bad + ' 只没补上' : '')) : '';
     return el('section', { class: 'menu-card' }, title('K线数据'),
@@ -2178,26 +2202,21 @@
         text: '日、周、月、季、年的 K 线都从本地日线上合成；历史一次取全，之后每天自动补新的几根，永久留在本机 data\\bars（现在 '
           + state.bars.files + ' 个文件，共 ' + state.bars.mb + ' MB）。' }),
       archLine ? el('div', { class: 'ths-sig', text: archLine }) : null,
+      A && A.running ? el('div', { class: 'ths-sig' }, bar(A.done, A.total)) : null,
+      E && E.running ? el('div', { class: 'ths-sig' },
+        el('div', { text: '正在打包导出：' + (E.done || 0) + '/' + (E.total || '?') + ' 个文件……（打完会弹出保存窗口）' }),
+        bar(E.done, E.total)) : null,
+      E && !E.running && E.note ? el('div', { class: 'ths-sig', text: E.note }) : null,
       el('div', { class: 'ths-btns ths-stack' },
         el('button', { class: 'sub-action-btn', type: 'button', onclick: () => run(async () => {
-          tell('正在打包导出……（几万个 K 线要等一会儿）', true);
-          const r = await fetch(BASE + '/api/data/export', { cache: 'no-store' });
-          if (!r.ok) throw new Error('导出没成：HTTP ' + r.status);
-          const name = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?\"?([^\";]+)/i);
-          const blob = await r.blob();
-          const today = new Date(), pad = (n) => String(n).padStart(2, '0');
-          const a = el('a', { href: URL.createObjectURL(blob),
-            download: name ? decodeURIComponent(name[1])
-              : 'K线数据-' + today.getFullYear() + pad(today.getMonth() + 1) + pad(today.getDate()) + '.zip' });
-          document.body.append(a);
-          a.click();                                    // 小猫的窗口里 window.open 会被拦，这样走下载
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-          tell('已导出 ' + a.download + '（在浏览器的下载里，几 MB 到几百 MB）。', true);
+          const out = await api('data/export', {});     // 后台打包＋进度条；打完程序弹系统保存窗口，选哪儿存哪儿
+          startJobsPoll();
+          tell(out.note, true);
         }) }, '导出（zip）'),
         el('button', { class: 'sub-action-btn', type: 'button', onclick: () => picked.click() }, '导入（补齐缺失的K线）'),
         A && !A.running ? el('button', { class: 'sub-action-btn', type: 'button', onclick: () => run(async () => {
           const out = await api('data/archive', {});
+          startJobsPoll();                              // 进度条接上；补完小猫也会说一声
           tell(out.note, true);
         }) }, bad ? '重试失败的 ' + bad + ' 只' : '立即补档') : null),
       picked, result,

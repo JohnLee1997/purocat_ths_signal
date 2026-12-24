@@ -323,6 +323,7 @@ class PetApp:
             self.web.autostart.connect(set_autostart)
             self.web.quit_app.connect(self.quit)
             self.web.holdings_now.connect(self.say_holdings)
+            self.web.save_file.connect(self.on_save_file)
             try:                                        # 昨天收盘后没开机：现在把本机的 K 线存档补到最新
                 self.monitor.archive.maybe_daily()      # （盘中会等收盘再补；今天的已经齐了就不动）
             except Exception as e:  # noqa: BLE001
@@ -388,6 +389,24 @@ class PetApp:
     def say_holdings(self):
         """模拟持仓板块上的「让小猫说一遍」。空仓的话引擎什么都不说。"""
         self.monitor.say_holdings()
+
+    def on_save_file(self, name, blob):
+        """「导出（zip）」打包完成：弹系统保存窗口，选哪儿存哪儿（小猫窗口里网页那套下载会被拦）。"""
+        from PyQt5.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(None, "保存 " + name,
+                                              os.path.join(os.path.expanduser("~"), name), "zip (*.zip)")
+        if not path:
+            self.web.note_export(None)
+            return
+        try:
+            with open(path, "wb") as f:
+                f.write(blob)
+        except OSError as e:
+            log("K 线数据没保存成：%s" % e)
+            self.web.note_export(None)
+            return
+        log("K 线数据导出到 %s" % path)
+        self.web.note_export(path)
 
     def _notify_report(self, lines):
         title = lines[0].strip("【】") if lines else "播报"
