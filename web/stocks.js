@@ -454,8 +454,12 @@
       el('span', { class: colored(item.gain.pct),
         text: (item.gain.pct > 0 ? '+' : '') + item.gain.pct.toFixed(1) + '%' + (item.gain.open ? '（跟着现价走）' : '') })));
     if (item.winrate) card.append(el('div', { class: 'ths-sig' },
-      el('span', { text: '信号胜率：' + item.winrate.win + '/' + item.winrate.total + ' 段赚 ' }),
-      el('span', { class: colored(item.winrate.rate - 50), text: item.winrate.rate + '%' })));
+      el('span', { text: '信号胜率：' + item.winrate.win + '/' + item.winrate.total + ' ' }),
+      el('span', { class: colored(item.winrate.rate - 50), text: '(' + item.winrate.rate + '%)' })));
+    if (item.winrate && Number.isFinite(item.winrate.sum)) card.append(el('div', { class: 'ths-sig' },
+      el('span', { text: '信号总收益：' }),
+      el('span', { class: colored(item.winrate.sum),
+        text: (item.winrate.sum > 0 ? '+' : '') + item.winrate.sum.toFixed(1) + '%' })));
     card.append(el('div', { class: 'ths-btns ths-hbtn' },
       mini(item.pinned ? '取消置顶' : '置顶', () => act(() => api('watchlist/pin', { symbol: item.symbol, on: !item.pinned })),
         item.pinned ? 'ths-pinned' : ''),

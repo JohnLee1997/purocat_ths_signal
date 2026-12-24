@@ -228,21 +228,23 @@ class WebUI(QObject):
         return {"text": text, "pct": round(pct, 1), "open": not sell_date}
 
     def _gain_wins(self, symbol):
-        """信号胜率：做完的段里，卖价高于买价的占几成（还没卖的不算，平的算没赚）。
-        一段都没做完就没有这一行。"""
+        """信号胜率和总收益：做完的段里，卖价高于买价的占几成（还没卖的不算，平的算没赚）；
+        总收益是把每一段的盈亏点数直接加起来。一段都没做完就没有这一行。"""
         seg = self._gain_segments().get(symbol) or {}
         done = seg.get("done") or []
         win = total = 0
+        ssum = 0.0
         for buy_date, sell_date in done:
             b, s = self._gain_close(symbol, buy_date), self._gain_close(symbol, sell_date)
             if not b or not s:
                 continue                              # 那两天找不到收盘价：这段不参与
             total += 1
+            ssum += (s / b - 1.0) * 100.0
             if s > b:
                 win += 1
         if not total:
             return None
-        return {"win": win, "total": total, "rate": round(win * 100.0 / total)}
+        return {"win": win, "total": total, "rate": round(win * 100.0 / total), "sum": round(ssum, 1)}
 
     # ---------- 换规则 / 换周期：该方向的信号历史整个回算 ----------
 

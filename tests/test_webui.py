@@ -1335,6 +1335,7 @@ class GainTests(WebUITests):
         _, data = self.call("GET", "/api/quotes")
         first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
         self.assertEqual((first["winrate"]["win"], first["winrate"]["total"], first["winrate"]["rate"]), (1, 2, 50))
+        self.assertAlmostEqual(first["winrate"]["sum"], 3.3)      # 总收益：+10.0 和 -6.7 加起来
         self.alert("sh600519", "buy", dt.date.today().isoformat())     # 又买了：胜率还是做完的那两段
         _, data = self.call("GET", "/api/quotes")
         first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
