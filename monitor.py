@@ -895,7 +895,9 @@ class Monitor:
                      "最近成立的日子：%s" % ("  ".join(periods.note_date(bars[i].date, used[0], bars[-1].date) for i in idx) or "没有"),
                      "最新这根 K 线（%s%s）上：%s" % (when, "，盘中未确认" if forming else "", "成立" if hit[-1] else "不成立")]
         return {"title": "试算「%s」" % (rule.get("name") or "这条规则"), "describe": rules.describe(rule, rules.BAR_UNIT[used[0]]),
-                "dates": [bars[i].date for i in idx], "latest": bool(hit[-1]), "lines": lines, "daily": daily}
+                "dates": [bars[i].date for i in idx],
+                "starts": [bars[i].date for i in idx if i == 0 or not hit[i - 1]],   # 每一段成立的头一天（回算历史用）
+                "latest": bool(hit[-1]), "lines": lines, "daily": daily}
 
     def trial_indicator(self, name, symbol, now=None):
         """一个指标在某只标的上：最新的输出值，和每个信号最近的日期。按现在的做法算，一个周期一组。

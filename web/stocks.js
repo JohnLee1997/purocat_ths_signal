@@ -2122,7 +2122,17 @@
     }
     const box = el('div', { class: 'ths-view' }, explainCard(), state.ai ? aiCard() : null, sourcesCard(), barsCard());
     if (srcUI.open) box.append(sourceForm());
+    const spanSelect = el('select', { class: 'lang-select', id: 'ths-span', 'aria-label': '信号周期测算' },
+      ...(state.spanOptions || [['year', '1年']]).map(([id, text]) =>
+        el('option', { value: id, text, selected: id === (state.signalSpan || 'year') })));
+    spanSelect.addEventListener('change', () => act(async () => {
+      await api('signal/span', { span: spanSelect.value });
+      say('已按 ' + (spanSelect.options[spanSelect.selectedIndex] || {}).text + '重算买卖信号的历史', 'ok');
+    }));
     box.append(el('section', { class: 'menu-card' }, title('其他'),
+      el('div', { class: 'setting-row' },
+        el('label', { class: 'setting-label', text: '信号周期测算' }), spanSelect),
+      el('div', { class: 'ths-tip', text: '换了买入 / 卖出（建议买入 / 建议减仓）的规则，或者换了这个周期，就把该方向的信号历史整个删掉，按现行规则在这段周期里重新算一遍——行情页的信号盈亏、信号胜率跟着新账走。' }),
       toggle('开机自动启动', state.autostart, '开机登录后自己启动信号助手（和小猫）', () => settle(async () => {
         await api('autostart', { on: !state.autostart });
         await new Promise((resolve) => setTimeout(resolve, 400));     // 注册表是主线程改的，等它一下再回来看

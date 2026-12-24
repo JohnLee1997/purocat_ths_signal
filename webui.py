@@ -30,6 +30,7 @@ import rules
 import schedule
 import screener
 import sources
+import store as store_mod
 from bars import Bar
 from formula_lang import FormulaError
 from monitor import CHECK_STEPS, CLOSED_CHAT_STEPS, REPEAT_STEPS, step
@@ -45,6 +46,8 @@ FOCUS_SECONDS = 30               # 页面隔这么久没再来取行情，就当
 DAYS_MAX = 120                   # 和 RuleDialog.DAYS_MAX 一致
 HISTORY_PAGE = 10                # 行情卡片下面的“信号历史”：一页几条
 HISTORY_RANGES = ("today", "week", "month", "all")      # 它的四个时段：今天 / 本周 / 本月 / 全部
+SPAN_DAYS = {"week": 7, "month": 31, "quarter": 92, "year": 366}        # 「信号周期测算」：回算多远
+SPAN_LABELS = {"week": "1周", "month": "1月", "quarter": "1季", "year": "1年"}
 SIDE_TEXT = {"buy": "建议买入", "ready": "准备入场", "reduce": "建议减仓", "event": "指标信号", "drop": "大跌"}   # 提醒记录里的方向怎么说
 MAX_MINUTES = 30                 # 「多股同列」一次最多给几只的分时线
 
@@ -239,6 +242,73 @@ class WebUI(QObject):
             return None
         return {"win": win, "total": total, "rate": round(win * 100.0 / total)}
 
+    # ---------- 换规则 / 换周期：该方向的信号历史整个回算 ----------
+
+    def _span(self):
+        """「信号周期测算」现在选的是哪个（没设过就是 1 年）。"""
+        span = str(self.store.settings().get("signalSpan") or "year")
+        return span if span in SPAN_DAYS else "year"
+
+    def rebuild_signals(self, sides):
+        """把这些方向（买 = 建议买入、卖 = 建议减仓）的提醒历史整个丢掉，按现行规则在
+        「信号周期测算」选的周期里回算一遍：每只自选、每条这个方向的规则，每一段成立的头一天记一条。
+        只用已经攒下的 K 线，不联网；哪只哪条算不出来的跳过。"""
+        sides = {s for s in sides if s in ("buy", "reduce")}
+        if not sides:
+            return
+        cutoff = (dt.date.today() - dt.timedelta(days=SPAN_DAYS[self._span()])).isoformat()
+        with self.lock:
+            rule_list = [r for r in (self.store.rules() or [])
+                         if isinstance(r, dict) and r.get("enabled", True) and r.get("side") in sides]
+            watch = self.store.watchlist()
+        fresh = []
+        for w in watch:
+            for rule in rule_list:
+                try:
+                    trial = self.monitor.trial_rule(rule, w["symbol"], count=600)
+                except Exception:  # noqa: BLE001 - 这只这条算不出来（没有缓存的 K 线之类）：跳过
+                    continue
+                for date in trial.get("starts") or []:
+                    if str(date) >= cutoff:
+                        fresh.append({"symbol": w["symbol"], "name": w.get("name") or w["symbol"],
+                                      "rule": rule.get("name") or "未命名规则", "side": rule["side"],
+                                      "date": str(date), "stage": "收盘", "scope": "回算",
+                                      "when": str(date), "time": "%s 15:00:00" % date})
+        fresh.sort(key=lambda r: r["time"], reverse=True)
+        with self.lock:
+            data = self.store.alerts()
+            data["history"] = ([h for h in data["history"] if not (
+                isinstance(h, dict) and rules.LEGACY_SIDES.get(h.get("side"), h.get("side")) in sides)]
+                               + fresh)[:store_mod.HISTORY_MAX]
+            self.store.save_alerts(data)
+            self._gain_key = None            # 历史整个换了：段落的缓存作废
+        self.log("回算%s的信号历史：周期 %s，记了 %d 条。"
+                 % ("、".join("买入" if s == "buy" else "卖出" for s in sorted(sides)), SPAN_LABELS[self._span()], len(fresh)))
+
+    def _rebuild_side(self, side):
+        """规则改了：这个方向是买卖两边的哪边就重算哪边（别的方向不动）。"""
+        if side in ("buy", "reduce"):
+            try:
+                self.rebuild_signals({side})
+            except Exception as e:  # noqa: BLE001 - 回算失败不挡着存规则
+                self.log("回算%s的信号历史没成：%s" % ("买入" if side == "buy" else "卖出", e))
+
+    def set_signal_span(self, data):
+        """「设置」页的「信号周期测算」：回算买卖信号历史用多长的周期。换了就把两边都按新周期重算。"""
+        span = str(data.get("span") if isinstance(data, dict) else "")
+        if span not in SPAN_DAYS:
+            raise ValueError("没有这个周期")
+        with self.lock:
+            settings = self.store.settings()
+            settings["signalSpan"] = span
+            self.store.save_settings(settings)
+        self.rebuild_signals(("buy", "reduce"))
+        return {"signalSpan": span, "spanOptions": self._span_options()}
+
+    @staticmethod
+    def _span_options():
+        return [[k, v] for k, v in SPAN_LABELS.items()]
+
     def _dirs(self):
         """现在有哪些方向（自己建的、改过名和颜色的也在）。"""
         return rules.load_directions(self.store.settings())
@@ -305,6 +375,7 @@ class WebUI(QObject):
             "schedule": self.schedule_state(), "watching": bool(self.monitor.watching()),
             "dataTime": self.monitor.data_time(), "nextFetch": self.monitor.next_fetch(),
             "bars": self.bars_state(),                       # K 线缓存：几个文件、多大（设置页导出/导入那一行）
+            "signalSpan": self._span(), "spanOptions": self._span_options(),   # 「信号周期测算」：回算信号历史用多远
         }
 
     def _faces(self, settings):
@@ -903,6 +974,7 @@ class WebUI(QObject):
                 rule_list.append(rule)
             self.store.save_rules(rule_list)
         self.changed.emit()
+        self._rebuild_side(rule.get("side"))      # 买卖规则换了：这个方向的历史整个回算
         return {}
 
     def toggle_rule(self, index, on):
@@ -913,17 +985,22 @@ class WebUI(QObject):
             if not 0 <= index < len(rule_list):
                 raise ValueError("没有第 %d 条规则" % (index + 1))
             rule_list[index]["enabled"] = bool(on)
+            side = rule_list[index].get("side")
             self.store.save_rules(rule_list)
         self.changed.emit()
+        self._rebuild_side(side)                  # 启用/停用也算"换了"：这个方向重算
         return {}
 
     def delete_rule(self, index):
+        side = None
         with self.lock:
             rule_list = self.store.rules() or []
             if 0 <= int(index) < len(rule_list):
+                side = rule_list[int(index)].get("side")
                 rule_list.pop(int(index))
                 self.store.save_rules(rule_list)
         self.changed.emit()
+        self._rebuild_side(side)
         return {}
 
     def trial_rule(self, rule, symbol):
@@ -1398,6 +1475,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.toggle_rule(data.get("index"), data.get("on")))
         if path == "/api/rules/delete":
             return self._run(lambda: owner.delete_rule(data.get("index")))
+        if path == "/api/signal/span":                   # 「信号周期测算」：回算买卖信号历史的周期
+            return self._run(lambda: owner.set_signal_span(data))
         if path == "/api/trial/rule":
             return self._run(lambda: owner.trial_rule(data.get("rule"), str(data.get("symbol", ""))))
         if path == "/api/mode":

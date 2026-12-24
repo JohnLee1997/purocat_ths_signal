@@ -191,6 +191,10 @@ class Store:
             data["history"] = data["history"][:HISTORY_MAX]
         _write(self._p("alerts.json"), data)
 
+    def save_alerts(self, data):
+        """整个提醒记录写回去。平时一条一条走 mark_alert；换规则后回算历史的时候整个换。"""
+        _write(self._p("alerts.json"), data)
+
     # ---------- 播报记录：宠物念过的定时播报，错过了可以回头翻 ----------
     def append_report(self, text, now=None):
         with open(os.path.join(self.root, "播报记录.txt"), "a", encoding="utf-8") as f:

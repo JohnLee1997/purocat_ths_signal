@@ -243,7 +243,7 @@ class WebUITests(unittest.TestCase):
             "ok", "monitoring", "status", "market", "watchlist", "quotes", "labels", "order", "sides", "colors", "nameMax",
             "library", "enabled", "daysMax", "validMax", "rules", "rulesOn", "remind", "autostart", "mode", "modes", "disclaimer",
             "unit", "validWords", "sources", "kinds", "builtins", "need", "schedule", "watching", "dataTime", "nextFetch",
-            "explain", "ai", "pf", "screens", "bars"]))
+            "explain", "ai", "pf", "screens", "bars", "signalSpan", "spanOptions"]))
         self.assertIsNone(state["pf"])                                   # 这个服务没带模拟持仓（演示模式就这样）：自选页不画那个板块
         self.assertIsNone(state["remind"]["holdings"])
         self.assertEqual(state["rulesOn"], len(rules.DEFAULT_RULES))      # 启用了几条规则：都启用着
@@ -1339,6 +1339,53 @@ class GainTests(WebUITests):
         _, data = self.call("GET", "/api/quotes")
         first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
         self.assertEqual((first["winrate"]["total"], first["gain"]["open"]), (2, True))
+
+    def fake_backtest(self, starts_by_rule):
+        """把 FakeMonitor 的试算换成回算用的假实现：starts_by_rule = {规则名: [每段头一天]}。"""
+        def fake(rule, symbol, count=8, now=None):
+            return {"starts": list(starts_by_rule.get(rule.get("name"), [])), "dates": [],
+                    "latest": False, "lines": [], "daily": False}
+        self.monitor.trial_rule = fake
+
+    def buy_rule(self, name="回测买"):
+        return {"name": name, "side": "buy", "enabled": True, "valid": 3,
+                "expr": '"KDJ.金叉"', "combine": "all",
+                "conds": [{"indicator": "KDJ", "signal": "金叉", "days": 1}]}
+
+    def test_buy_rule_change_rebuilds_only_buy_history(self):
+        self.alert("sh600519", "buy", "2026-11-01")            # 旧账：买入、卖出、别的方向各一条
+        self.alert("sh600519", "reduce", "2026-11-10")
+        self.alert("sh600519", "ready", "2026-11-05")
+        self.fake_backtest({"回测买": ["2026-12-01", "2026-12-05"]})
+        self.ui.save_rule(self.buy_rule(), -1)                 # 换了买入规则：买入历史整个回算
+        hist = self.store.alerts()["history"]
+        buys = [h for h in hist if h["side"] == "buy" and h["symbol"] == "sh600519"]
+        self.assertEqual([h["date"] for h in buys], ["2026-12-05", "2026-12-01"])   # 新账（新的在前；两只自选各一份）
+        self.assertEqual([h["scope"] for h in buys], ["回算", "回算"])
+        self.assertEqual([h["side"] for h in hist if h.get("scope") != "回算"], ["ready", "reduce"])   # 别的方向没动
+        # 行情页的信号盈亏立刻按新账算：最新买点 12-05，还拿着
+        self.monitor.last_quotes["sh600519"] = quotes.Quote(symbol="sh600519", price=13.2, prev_close=12.0,
+                                                            pct=10.0, price_text="13.20")
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["open"]), ("买点 12-05 至今", True))
+
+    def test_span_setting_rebuilds_both_and_is_stored(self):
+        self.alert("sh600519", "buy", "2026-11-01")
+        self.alert("sz000001", "reduce", "2026-11-10")
+        self.ui.save_rule(self.buy_rule("回测买"), -1)          # 一条能过的买入规则（KDJ 金叉）
+        self.fake_backtest({"回测买": ["2026-12-01"]})
+        _, data = self.call("POST", "/api/signal/span", {"span": "month"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self.store.settings()["signalSpan"], "month")
+        _, state = self.call("GET", "/api/state")
+        self.assertEqual((state["signalSpan"], [o[0] for o in state["spanOptions"]]), ("month", ["week", "month", "quarter", "year"]))
+        hist = self.store.alerts()["history"]
+        self.assertEqual(sorted((h["symbol"], h["side"]) for h in hist),
+                         [("sh600519", "buy"), ("sz000001", "buy")])   # 两边都按新周期重算：买入有新账、卖出清空
+        gain = self.gain_of("sh600519")
+        self.assertEqual(gain["text"], "买点 12-01 至今")                                     # 回算的账接着用
+        _, data = self.call("POST", "/api/signal/span", {"span": "俩月"})
+        self.assertFalse(data["ok"])                                                          # 没有的周期不给存
 
 
 if __name__ == "__main__":
