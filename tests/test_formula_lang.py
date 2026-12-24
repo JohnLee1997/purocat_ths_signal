@@ -52,6 +52,21 @@ class ParserTest(unittest.TestCase):
         src = "金叉:CROSS(MA(C,2),MA(C,3)),NODRAW;\nDIF:EMA(C,12)-EMA(C,26);"
         self.assertEqual(compile(src).signal_names(), ["金叉"])
 
+    def test_tdx_drawnull_and_single_equals(self):
+        """通达信写法：DRAWNULL 空值、单个 = 当等于、匿名输出线带修饰词。"""
+        src = ("MID:=MA(CLOSE,3);\n"
+               "UP:MID,COLORMAGENTA,DOTLINE;\n"
+               "IF(MID>=REF(MID,1),MID,DRAWNULL),COLORRED,LINETHICK2;\n"
+               "EQ:CLOSE=REF(CLOSE,1);\n"           # 单个 = 是等于，不是赋值
+               "OBV:SUM(IF(CLOSE=REF(CLOSE,1),0,IF(CLOSE>REF(CLOSE,1),VOL,-VOL)),0);\n")
+        r = run(src, {"close": [5, 5, 6, 6, 7], "volume": [1, 2, 3, 4, 5]})
+        self.assertIn("UP", r.outputs)              # 输出线和修饰词都好好的
+        self.assertEqual(r.outputs["EQ"].tolist(), [0.0, 1.0, 0.0, 1.0, 0.0])
+        self.assertEqual(r.outputs["OBV"].tolist(), [-1.0, -1.0, 2.0, 2.0, 7.0])  # SUM(X,0)=逐根累计；第一根 REF 没数、按下跌算（和通达信一样）
+        r2 = run("X:IF(C>1,C,DRAWNULL);", {"close": [0.5, 2, 3]})
+        self.assertTrue(np.isnan(r2.outputs["X"][0]))      # 不满足条件的那根是空值
+        self.assertEqual(r2.outputs["X"][2], 3)
+
     def test_cross_indicator_ref(self):
         lib = {"AA": {"name": "AA", "source": "买:C>1,NODRAW;"}}
         bars = Bars([0, 1, 2], [1] * 3, [1] * 3, [1] * 3, [1, 2, 3], [1] * 3)

@@ -170,6 +170,8 @@ class Context:
             key = node.name.lower()
             if key in self.vars:
                 return self.vars[key]
+            if key in ("drawnull", "null"):        # 通达信的 DRAWNULL / 同花顺的 NULL：不画（空值）
+                return np.full(self.n, NAN)
             if key in DATA:
                 return self.data(DATA[key], node.name)
             if key in FUNCS:
@@ -203,6 +205,8 @@ class Context:
 
     def binary(self, node):
         op = node.op
+        if op == "=":
+            op = "=="                        # 通达信写法：单个 = 也当"等于"（赋值只会是 :=）
         if op in ("AND", "OR"):
             left, right = truthy(arr(self, self.ev(node.left))), truthy(arr(self, self.ev(node.right)))
             return ((left & right) if op == "AND" else (left | right)).astype(float)
