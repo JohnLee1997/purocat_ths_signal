@@ -46,6 +46,7 @@
   let indEdit = null;                     // null = 没在编辑指标；否则 { old: 名称或 null }
   let screenEdit = null;                  // null = 没在建/编辑选股；否则见 screenDraft（字段都记在里面，重画不丢）
   const screenUI = { poll: null, checked: new Set() };     // 选股：进度轮询的句柄、结果表里勾了哪些
+  const barsUI = { text: '', ok: true, timer: null };      // 「K线数据」卡里那行提示：记在模块里，页面几秒一重画也丢不了
   let ruleEdit = null;                    // null = 没在编辑规则；见 openRule
   let confirmKey = '';                    // 删除按钮点第一下变成"确认删除？"
   let srcUI = freshSource();               // 「设置」里添加数据源的表单写到哪儿了；open = 表单露不露着
@@ -2032,15 +2033,29 @@
         text: '测一下：通了，它回“' + aiTest.text + '”，用了 ' + aiTest.seconds + ' 秒' }) : null);
   }
 
-  // K 线数据：一次取全、永久增量地攒在本地，每天收盘后自动补档；导出成 zip，导入补齐缺的日子
+  // K 线数据：一次取全、永久增量地攒在本地，每天收盘后自动补档；导出成 zip，导入补齐缺的日子。
+  // 这张卡上三个按钮的提示都写在本卡里面（不打到页面顶上去）
   function barsCard() {
     if (!state.bars) return null;
     const A = state.bars.archive;
-    const result = el('div', { class: 'ths-sig ths-bars-note' });
+    const result = el('div', { class: 'ths-sig ths-bars-note' + (barsUI.text && !barsUI.ok ? ' ths-err-text' : '') },
+      barsUI.text);
+    const tell = (text, ok) => {                       // 卡内提示（记在模块里，页面重画也留着）：出错的留着，办成了的过几秒淡出
+      barsUI.text = text;
+      barsUI.ok = ok !== false;
+      clearTimeout(barsUI.timer);
+      if (barsUI.ok) barsUI.timer = setTimeout(() => { barsUI.text = ''; drawBody(); }, 6000);
+      drawBody();
+    };
+    const run = (fn) => act(async () => {              // 这张卡的事：成败都说在本卡里，不打到页面顶上
+      try { await fn(); }
+      catch (e) { tell((e && e.message) || String(e), false); }
+    });
     const picked = el('input', { type: 'file', accept: '.csv,.zip', multiple: true, class: 'ths-hide' });
-    picked.addEventListener('change', () => act(async () => {
+    picked.addEventListener('change', () => run(async () => {
       const files = Array.from(picked.files || []);
       if (!files.length) return;
+      tell('正在读选的文件……', true);
       const payload = { files: [], zip: null };
       for (const f of files) {
         if (f.name.toLowerCase().endsWith('.zip')) {
@@ -2055,7 +2070,7 @@
         }
       }
       const out = await api('data/import', payload);
-      result.textContent = out.note;
+      tell(out.note, true);
       picked.value = '';
     }));
     const bad = A ? Object.keys(A.failed || {}).length : 0;
@@ -2069,13 +2084,26 @@
           + state.bars.files + ' 个文件，共 ' + state.bars.mb + ' MB）。' }),
       archLine ? el('div', { class: 'ths-sig', text: archLine }) : null,
       el('div', { class: 'ths-btns ths-stack' },
-        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => {
-          window.open(BASE + '/api/data/export');
-        } }, '导出（zip）'),
+        el('button', { class: 'sub-action-btn', type: 'button', onclick: () => run(async () => {
+          tell('正在打包导出……（几万个 K 线要等一会儿）', true);
+          const r = await fetch(BASE + '/api/data/export', { cache: 'no-store' });
+          if (!r.ok) throw new Error('导出没成：HTTP ' + r.status);
+          const name = (r.headers.get('Content-Disposition') || '').match(/filename\*?=(?:UTF-8'')?\"?([^\";]+)/i);
+          const blob = await r.blob();
+          const today = new Date(), pad = (n) => String(n).padStart(2, '0');
+          const a = el('a', { href: URL.createObjectURL(blob),
+            download: name ? decodeURIComponent(name[1])
+              : 'K线数据-' + today.getFullYear() + pad(today.getMonth() + 1) + pad(today.getDate()) + '.zip' });
+          document.body.append(a);
+          a.click();                                    // 小猫的窗口里 window.open 会被拦，这样走下载
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+          tell('已导出 ' + a.download + '（在浏览器的下载里，几 MB 到几百 MB）。', true);
+        }) }, '导出（zip）'),
         el('button', { class: 'sub-action-btn', type: 'button', onclick: () => picked.click() }, '导入（补齐缺失的K线）'),
-        A && !A.running ? el('button', { class: 'sub-action-btn', type: 'button', onclick: () => act(async () => {
-          const out = await api('data/archive');
-          say(out.note, 'ok');
+        A && !A.running ? el('button', { class: 'sub-action-btn', type: 'button', onclick: () => run(async () => {
+          const out = await api('data/archive', {});
+          tell(out.note, true);
         }) }, bad ? '重试失败的 ' + bad + ' 只' : '立即补档') : null),
       picked, result,
       el('div', { class: 'ths-tip', text: '导入可以选本页导出的 zip，或者名字像 sh600900.raw.csv 的 csv；只补本地缺的那几天，已有的数不动。补档失败会在上面报出来，点一下就重试。' }));
