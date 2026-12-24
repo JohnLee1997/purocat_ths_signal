@@ -272,7 +272,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(first["color"], "#ff6c6c")                    # 行情里归到哪一档：名字和颜色跟着方向走
         self.assertEqual((first["code"], first["label"], first["pinned"]), ("600519", "建议买入", False))
         self.assertEqual(sorted(first), sorted(["symbol", "code", "name", "quote", "signal", "side", "label", "color", "pinned",
-                                                "reason", "states", "gain"]))
+                                                "reason", "states", "gain", "winrate"]))
         self.assertEqual(sorted(second), sorted(first))
         self.assertEqual((second["label"], second["color"], second["quote"]), (None, None, None))     # 还没取到报价、没归过档
         self.assertEqual((first["quote"]["price"], first["quote"]["prev"]), (1518.1, 1502.0))
@@ -1258,7 +1258,8 @@ class GainTests(WebUITests):
         patcher = mock.patch.object(quotes, "CACHE_DIR", self.bars_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
-        rows = [("2026-12-01", 10.0), ("2026-12-05", 11.0), ("2026-12-10", 10.5), (dt.date.today().isoformat(), 12.0)]
+        rows = [("2026-12-01", 10.0), ("2026-12-05", 11.0), ("2026-12-10", 10.5),
+                ("2026-12-15", 9.8), (dt.date.today().isoformat(), 12.0)]
         csv = "\n".join("%s,%g,%g,%g,%g,%g" % (d, c, c, c, c, 100) for d, c in rows)
         for sym in ("sh600519", "sz000001"):
             with open(os.path.join(self.bars_dir, sym + ".raw.csv"), "w", encoding="utf-8") as f:
@@ -1309,6 +1310,35 @@ class GainTests(WebUITests):
         self.alert("sh600519", "ready", "2026-12-01")          # 准备入场不是买点；大跌、自定义方向也不算
         self.alert("sh600519", "drop", "2026-12-02")
         self.assertIsNone(self.gain_of("sh600519"))
+
+    def test_new_buy_reanchors_and_voids_old(self):
+        """买点有更新：旧账作废，全部从新买点算——还拿着时和之后卖出配段都一样。"""
+        self.alert("sh600519", "buy", "2026-12-01")
+        self.alert("sh600519", "buy", "2026-12-05")            # 新买点：12-01 那截作废
+        self.monitor.last_quotes["sh600519"] = quotes.Quote(symbol="sh600519", price=13.2, prev_close=12.0,
+                                                            pct=10.0, price_text="13.20")
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["open"]), ("买点 12-05 至今", True))
+        self.assertAlmostEqual(gain["pct"], 20.0)              # 从 12-05 的 11 块算，不是 12-01 的 10 块
+        self.alert("sh600519", "reduce", "2026-12-10")         # 之后卖了：配段也配新买点
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["pct"]), ("上一段 12-05→12-10", -4.5))
+
+    def test_winrate_over_done_segments(self):
+        _, data = self.call("GET", "/api/quotes")
+        first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
+        self.assertIsNone(first["winrate"])                    # 一段都没做完：没有这行
+        self.alert("sh600519", "buy", "2026-12-01")
+        self.alert("sh600519", "reduce", "2026-12-05")         # 10→11：赚
+        self.alert("sh600519", "buy", "2026-12-10")
+        self.alert("sh600519", "reduce", "2026-12-15")         # 10.5→9.8：亏
+        _, data = self.call("GET", "/api/quotes")
+        first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
+        self.assertEqual((first["winrate"]["win"], first["winrate"]["total"], first["winrate"]["rate"]), (1, 2, 50))
+        self.alert("sh600519", "buy", dt.date.today().isoformat())     # 又买了：胜率还是做完的那两段
+        _, data = self.call("GET", "/api/quotes")
+        first = [q for q in data["quotes"] if q["symbol"] == "sh600519"][0]
+        self.assertEqual((first["winrate"]["total"], first["gain"]["open"]), (2, True))
 
 
 if __name__ == "__main__":

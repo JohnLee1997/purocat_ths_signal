@@ -145,14 +145,18 @@ class WebUI(QObject):
                         "signal": self.monitor.last_signals.get(w["symbol"], ""),
                         "side": side, "label": info.get("label") or _label(side, dirs), "color": dirs.colors.get(side),
                         "pinned": bool(w.get("pin")), "reason": info.get("reason", ""), "states": info.get("states", []),
-                        "gain": self._gain_line(w["symbol"], q.price if q else None)})
+                        "gain": self._gain_line(w["symbol"], q.price if q else None),
+                        "winrate": self._gain_wins(w["symbol"])})
         return out
 
     # ---------- 行情卡片上的「信号段落盈亏」：买点以后赚了几个点 ----------
 
     def _gain_segments(self):
         """按提醒记录把每只的买卖配成段落：买点 = 建议买入的信号，卖点 = 建议减仓的信号
-        （自定义方向算不算买卖说不准，不掺进来；大跌也不算卖点）。新的提醒插进来才重配一遍。"""
+        （自定义方向算不算买卖说不准，不掺进来；大跌也不算卖点）。新的提醒插进来才重配一遍。
+        买点一有更新，旧账全部作废，从最新的那个买点重新算——所以还没卖就被新买点接走的那一截不算段。
+        每只给两样：now = 现在要显示的这段（最新买点之后有卖点就是做完的那段，没有就算到现在）；
+        done = 做完的每一段 [(买点, 卖点), …]，胜率按它们算。"""
         history = self.store.alerts().get("history") or []
         stamp = (len(history), str(history[0].get("time", "")) if history else "")
         if self._gain_key == stamp:
@@ -165,17 +169,15 @@ class WebUI(QObject):
         segs = {}
         for sym, evs in events.items():
             evs.sort()                               # 按日子排；同一天先买后卖
-            seg = None
+            anchor, done = None, []
             for date, side in evs:
                 if side == "buy":
-                    if seg is None:                  # 拿着的那段不换锚：一段买卖只认头一个买点
-                        seg = [date, None]
-                elif seg is not None:
-                    seg[1] = date                    # 卖了：这段做完
-                    segs[sym] = (seg[0], seg[1])
-                    seg = None
-            if seg is not None:                      # 还拿着：算到现在
-                segs[sym] = (seg[0], None)
+                    anchor = date                    # 新买点：旧的作废，锚换到它身上
+                elif anchor is not None:
+                    done.append((anchor, date))      # 卖了：这段做完
+                    anchor = None
+            now = (anchor, None) if anchor else (done[-1] if done else None)
+            segs[sym] = {"now": now, "done": done}
         self._gain_key, self._gain_segs = stamp, segs
         return segs
 
@@ -196,10 +198,10 @@ class WebUI(QObject):
     def _gain_line(self, symbol, price):
         """行情卡片那一句：买点 X 至今 +n%（还拿着，跟着现价变）或 上一段 X→Y +n%（做完的那段）。
         这只从来没出过买点提醒就没有这一行。"""
-        seg = self._gain_segments().get(symbol)
-        if not seg:
+        seg = self._gain_segments().get(symbol) or {}
+        buy_date, sell_date = seg.get("now") or ("", "")
+        if not buy_date:
             return None
-        buy_date, sell_date = seg
         buy_close = self._gain_close(symbol, buy_date)
         if not buy_close:
             return None
@@ -219,6 +221,23 @@ class WebUI(QObject):
             pct = (now / buy_close - 1.0) * 100.0
             text = "买点 %s 至今" % buy_date[5:]
         return {"text": text, "pct": round(pct, 1), "open": not sell_date}
+
+    def _gain_wins(self, symbol):
+        """信号胜率：做完的段里，卖价高于买价的占几成（还没卖的不算，平的算没赚）。
+        一段都没做完就没有这一行。"""
+        seg = self._gain_segments().get(symbol) or {}
+        done = seg.get("done") or []
+        win = total = 0
+        for buy_date, sell_date in done:
+            b, s = self._gain_close(symbol, buy_date), self._gain_close(symbol, sell_date)
+            if not b or not s:
+                continue                              # 那两天找不到收盘价：这段不参与
+            total += 1
+            if s > b:
+                win += 1
+        if not total:
+            return None
+        return {"win": win, "total": total, "rate": round(win * 100.0 / total)}
 
     def _dirs(self):
         """现在有哪些方向（自己建的、改过名和颜色的也在）。"""
