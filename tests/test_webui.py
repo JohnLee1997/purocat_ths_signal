@@ -1352,17 +1352,17 @@ class GainTests(WebUITests):
                 "expr": '"KDJ.金叉"', "combine": "all",
                 "conds": [{"indicator": "KDJ", "signal": "金叉", "days": 1}]}
 
-    def test_buy_rule_change_rebuilds_only_buy_history(self):
+    def test_buy_rule_change_rebuilds_both_sides(self):
         self.alert("sh600519", "buy", "2026-11-01")            # 旧账：买入、卖出、别的方向各一条
         self.alert("sh600519", "reduce", "2026-11-10")
         self.alert("sh600519", "ready", "2026-11-05")
         self.fake_backtest({"回测买": ["2026-12-01", "2026-12-05"]})
-        self.ui.save_rule(self.buy_rule(), -1)                 # 换了买入规则：买入历史整个回算
+        self.ui.save_rule(self.buy_rule(), -1)                 # 换了买入规则：买卖两边的历史整个回算
         hist = self.store.alerts()["history"]
         buys = [h for h in hist if h["side"] == "buy" and h["symbol"] == "sh600519"]
         self.assertEqual([h["date"] for h in buys], ["2026-12-05", "2026-12-01"])   # 新账（新的在前；两只自选各一份）
         self.assertEqual([h["scope"] for h in buys], ["回算", "回算"])
-        self.assertEqual([h["side"] for h in hist if h.get("scope") != "回算"], ["ready", "reduce"])   # 别的方向没动
+        self.assertEqual([h["side"] for h in hist if h.get("scope") != "回算"], ["ready"])   # 卖出的旧账也删了；别的方向没动
         # 行情页的信号盈亏立刻按新账算：最新买点 12-05，还拿着
         self.monitor.last_quotes["sh600519"] = quotes.Quote(symbol="sh600519", price=13.2, prev_close=12.0,
                                                             pct=10.0, price_text="13.20")

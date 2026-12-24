@@ -286,12 +286,14 @@ class WebUI(QObject):
                  % ("、".join("买入" if s == "buy" else "卖出" for s in sorted(sides)), SPAN_LABELS[self._span()], len(fresh)))
 
     def _rebuild_side(self, side):
-        """规则改了：这个方向是买卖两边的哪边就重算哪边（别的方向不动）。"""
+        """买卖规则动了（新增、改内容、启停、删除）：盈亏和胜率要买卖两边配成段才算得清，
+        所以不管动的是哪边，两边的信号历史都整个删掉、按现行规则在选定的周期里重算一遍再写回去。
+        别的方向（准备入场、自定义）动了不牵扯。"""
         if side in ("buy", "reduce"):
             try:
-                self.rebuild_signals({side})
+                self.rebuild_signals(("buy", "reduce"))
             except Exception as e:  # noqa: BLE001 - 回算失败不挡着存规则
-                self.log("回算%s的信号历史没成：%s" % ("买入" if side == "buy" else "卖出", e))
+                self.log("回算买卖信号的历史没成：%s" % e)
 
     def set_signal_span(self, data):
         """「设置」页的「信号周期测算」：回算买卖信号历史用多长的周期。换了就把两边都按新周期重算。"""
