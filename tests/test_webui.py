@@ -272,7 +272,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(first["color"], "#ff6c6c")                    # 行情里归到哪一档：名字和颜色跟着方向走
         self.assertEqual((first["code"], first["label"], first["pinned"]), ("600519", "建议买入", False))
         self.assertEqual(sorted(first), sorted(["symbol", "code", "name", "quote", "signal", "side", "label", "color", "pinned",
-                                                "reason", "states"]))
+                                                "reason", "states", "gain"]))
         self.assertEqual(sorted(second), sorted(first))
         self.assertEqual((second["label"], second["color"], second["quote"]), (None, None, None))     # 还没取到报价、没归过档
         self.assertEqual((first["quote"]["price"], first["quote"]["prev"]), (1518.1, 1502.0))
@@ -1245,6 +1245,70 @@ class PortfolioRoutesTests(unittest.TestCase):
         data = self.ok("/api/ai/holdings", {})
         self.assertIn(ai.HOLDINGS, data["ai"]["pending"])                  # 排上了（后台的线程在 pet.py 里起来）
         self.assertEqual(self.get("/api/ai/results?symbol=" + ai.HOLDINGS)["items"], [])
+
+
+class GainTests(WebUITests):
+    """行情卡片上的「信号段落盈亏」：买点（建议买入）→ 卖点（建议减仓）或到现在。"""
+
+    def setUp(self):
+        from unittest import mock
+        super().setUp()
+        self.bars_dir = tempfile.mkdtemp(prefix="ths_gain_bars_")
+        self.addCleanup(shutil.rmtree, self.bars_dir, True)
+        patcher = mock.patch.object(quotes, "CACHE_DIR", self.bars_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        rows = [("2026-12-01", 10.0), ("2026-12-05", 11.0), ("2026-12-10", 10.5), (dt.date.today().isoformat(), 12.0)]
+        csv = "\n".join("%s,%g,%g,%g,%g,%g" % (d, c, c, c, c, 100) for d, c in rows)
+        for sym in ("sh600519", "sz000001"):
+            with open(os.path.join(self.bars_dir, sym + ".raw.csv"), "w", encoding="utf-8") as f:
+                f.write(csv + "\n")
+
+    def alert(self, symbol, side, date, rule="信号"):
+        self.store.mark_alert([symbol, rule, date, "收盘"],
+                              {"symbol": symbol, "name": "测", "rule": rule, "side": side, "date": date,
+                               "stage": "收盘", "when": date, "time": date + " 15:05:00"})
+
+    def gain_of(self, symbol):
+        _, data = self.call("GET", "/api/quotes")
+        for q in data["quotes"]:
+            if q["symbol"] == symbol:
+                return q["gain"]
+        return None
+
+    def test_buy_without_sell_counts_to_now(self):
+        self.alert("sh600519", "buy", "2026-12-01")
+        self.monitor.last_quotes["sh600519"] = quotes.Quote(symbol="sh600519", name="贵州茅台",
+                                                            price=13.2, prev_close=12.0, pct=10.0,
+                                                            price_text="13.20", time="15:00:03")
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["open"]), ("买点 12-01 至今", True))
+        self.assertAlmostEqual(gain["pct"], 32.0)
+
+    def test_closed_segment_and_rebuy(self):
+        self.alert("sh600519", "buy", "2026-12-01")
+        self.alert("sh600519", "reduce", "2026-12-05")
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["open"], gain["pct"]), ("上一段 12-01→12-05", False, 10.0))
+        self.alert("sh600519", "buy", "2026-12-10")            # 又买了：换成拿着的这一段
+        self.monitor.last_quotes["sh600519"] = quotes.Quote(symbol="sh600519", price=12.6, prev_close=12.0,
+                                                            pct=5.0, price_text="12.60")
+        gain = self.gain_of("sh600519")
+        self.assertEqual((gain["text"], gain["open"]), ("买点 12-10 至今", True))
+        self.assertAlmostEqual(gain["pct"], 20.0)
+
+    def test_sell_without_buy_shows_last_done_segment(self):
+        self.alert("sz000001", "buy", "2026-12-01")
+        self.alert("sz000001", "reduce", "2026-12-10")
+        self.alert("sz000001", "reduce", "2026-12-11")         # 又卖了：前面没买点，说的还是做完的那段
+        gain = self.gain_of("sz000001")
+        self.assertEqual((gain["text"], gain["pct"]), ("上一段 12-01→12-10", 5.0))
+
+    def test_no_buy_or_other_sides_no_line(self):
+        self.assertIsNone(self.gain_of("sh600519"))            # 一次都没提醒过
+        self.alert("sh600519", "ready", "2026-12-01")          # 准备入场不是买点；大跌、自定义方向也不算
+        self.alert("sh600519", "drop", "2026-12-02")
+        self.assertIsNone(self.gain_of("sh600519"))
 
 
 if __name__ == "__main__":

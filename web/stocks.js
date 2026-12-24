@@ -447,6 +447,10 @@
         el('span', { class: 'ths-time', text: q ? q.time : '' })));
     if (open && why) card.append(el('div', { class: 'ths-sig', text: why }));
     card.append(el('div', { class: 'ths-sig', text: '最新信号：' + (item.signal || (noIndicators ? '「指标」页一个都没勾，看不到信号' : '最近 10 根 K 线上没有出过指标信号')) }));
+    if (item.gain) card.append(el('div', { class: 'ths-sig' },
+      el('span', { text: '信号盈亏：' + item.gain.text + ' ' }),
+      el('span', { class: colored(item.gain.pct),
+        text: (item.gain.pct > 0 ? '+' : '') + item.gain.pct.toFixed(1) + '%' + (item.gain.open ? '（还拿着，跟着现价走）' : '') })));
     card.append(el('div', { class: 'ths-btns ths-hbtn' },
       mini(item.pinned ? '取消置顶' : '置顶', () => act(() => api('watchlist/pin', { symbol: item.symbol, on: !item.pinned })),
         item.pinned ? 'ths-pinned' : ''),

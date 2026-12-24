@@ -103,6 +103,7 @@ class WebUI(QObject):
         self.portfolio = portfolio                            # 模拟持仓（portfolio.Portfolio）；演示模式没有，自选页上就不画那个板块
         self.screen = screener.Runner(store, log=log)         # 选股：自己的后台线程，一次跑一个
         self.archive = getattr(monitor, "archive", None) or screener.Archiver(store, log=log)   # 每天自动补 K 线存档
+        self._gain_key, self._gain_segs, self._gain_bars = None, {}, {}   # 行情卡的信号段落盈亏：段落配对缓存、当天的 K 线
         self.lock = threading.RLock()    # store 的读改写没有锁，网页这条线上的都串起来
         self._focus_at = 0.0
         self._classifying, self._classified_at = False, 0.0
@@ -133,7 +134,7 @@ class WebUI(QObject):
 
     # ---------- 读 ----------
     def _quotes(self, watch, dirs=None):
-        """每只自选此刻的样子：报价、归到哪一档（代号、现在叫什么、什么颜色）、最新的信号、是不是置顶的。"""
+        """每只自选此刻的样子：报价、归到哪一档（代号、现在叫什么、什么颜色）、最新的信号、信号段落的盈亏、是不是置顶的。"""
         dirs = dirs or rules.DEFAULT
         out = []
         for w in watch:
@@ -143,8 +144,81 @@ class WebUI(QObject):
             out.append({"symbol": w["symbol"], "code": w["symbol"][2:], "name": w.get("name") or w["symbol"], "quote": _quote(q),
                         "signal": self.monitor.last_signals.get(w["symbol"], ""),
                         "side": side, "label": info.get("label") or _label(side, dirs), "color": dirs.colors.get(side),
-                        "pinned": bool(w.get("pin")), "reason": info.get("reason", ""), "states": info.get("states", [])})
+                        "pinned": bool(w.get("pin")), "reason": info.get("reason", ""), "states": info.get("states", []),
+                        "gain": self._gain_line(w["symbol"], q.price if q else None)})
         return out
+
+    # ---------- 行情卡片上的「信号段落盈亏」：买点以后赚了几个点 ----------
+
+    def _gain_segments(self):
+        """按提醒记录把每只的买卖配成段落：买点 = 建议买入的信号，卖点 = 建议减仓的信号
+        （自定义方向算不算买卖说不准，不掺进来；大跌也不算卖点）。新的提醒插进来才重配一遍。"""
+        history = self.store.alerts().get("history") or []
+        stamp = (len(history), str(history[0].get("time", "")) if history else "")
+        if self._gain_key == stamp:
+            return self._gain_segs
+        events = {}
+        for rec in history:                          # 新的在前：先倒着收，配对的时候按日子正着来
+            if not isinstance(rec, dict) or rec.get("side") not in ("buy", "reduce"):
+                continue
+            events.setdefault(str(rec.get("symbol", "")), []).append((str(rec.get("date", "")), rec["side"]))
+        segs = {}
+        for sym, evs in events.items():
+            evs.sort()                               # 按日子排；同一天先买后卖
+            seg = None
+            for date, side in evs:
+                if side == "buy":
+                    if seg is None:                  # 拿着的那段不换锚：一段买卖只认头一个买点
+                        seg = [date, None]
+                elif seg is not None:
+                    seg[1] = date                    # 卖了：这段做完
+                    segs[sym] = (seg[0], seg[1])
+                    seg = None
+            if seg is not None:                      # 还拿着：算到现在
+                segs[sym] = (seg[0], None)
+        self._gain_key, self._gain_segs = stamp, segs
+        return segs
+
+    def _gain_close(self, symbol, date):
+        """那天（或那天之后第一根）的收盘价。做周线月线时信号的日子是周一 / 1 号，往后面找一根就行。
+        K 线一天变一回，读过一遍当天就用它。"""
+        if not date:
+            return None
+        today = dt.date.today().isoformat()
+        if self._gain_bars.get(symbol, ("", None))[0] != today:
+            self._gain_bars[symbol] = (today, quotes._load_cache(quotes._raw_path(symbol)))
+        bars = self._gain_bars[symbol][1]
+        for b in bars:                               # 缓存里的 K 线按日子排好了
+            if b.date >= date and b.close == b.close and b.close > 0:
+                return b.close
+        return None
+
+    def _gain_line(self, symbol, price):
+        """行情卡片那一句：买点 X 至今 +n%（还拿着，跟着现价变）或 上一段 X→Y +n%（做完的那段）。
+        这只从来没出过买点提醒就没有这一行。"""
+        seg = self._gain_segments().get(symbol)
+        if not seg:
+            return None
+        buy_date, sell_date = seg
+        buy_close = self._gain_close(symbol, buy_date)
+        if not buy_close:
+            return None
+        if sell_date:
+            sell_close = self._gain_close(symbol, sell_date)
+            if not sell_close:
+                return None
+            pct = (sell_close / buy_close - 1.0) * 100.0
+            text = "上一段 %s→%s" % (buy_date[5:], sell_date[5:])
+        else:
+            now = price
+            if not now or now != now:                # 没有现价：先按最新一根收盘价说
+                bars = self._gain_bars.get(symbol, ("", None))[1]
+                now = bars[-1].close if bars else None
+            if not now:
+                return None
+            pct = (now / buy_close - 1.0) * 100.0
+            text = "买点 %s 至今" % buy_date[5:]
+        return {"text": text, "pct": round(pct, 1), "open": not sell_date}
 
     def _dirs(self):
         """现在有哪些方向（自己建的、改过名和颜色的也在）。"""
