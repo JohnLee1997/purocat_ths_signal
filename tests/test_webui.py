@@ -1387,6 +1387,18 @@ class GainTests(WebUITests):
         _, data = self.call("POST", "/api/signal/span", {"span": "俩月"})
         self.assertFalse(data["ok"])                                                          # 没有的周期不给存
 
+    def test_mode_refresh_rebuilds_history(self):
+        """「总信号」旁边的刷新：买卖两边的历史也按现行规则、按选定周期整个重算。"""
+        self.alert("sh600519", "buy", "2026-11-01")            # 旧账留着（模拟已删规则的记录）
+        self.ui.save_rule(self.buy_rule("回测买"), -1)
+        self.fake_backtest({"回测买": ["2026-12-01"]})
+        _, data = self.call("POST", "/api/mode", {"mode": "short", "refresh": True})
+        self.assertTrue(data["ok"], data)
+        hist = self.store.alerts()["history"]
+        self.assertEqual([(h["symbol"], h["side"], h.get("scope")) for h in hist
+                          if h["symbol"] == "sh600519" and h["side"] == "buy"],
+                         [("sh600519", "buy", "回算")])        # 旧的真实记录没了，换成按现行规则回算的
+
 
 if __name__ == "__main__":
     unittest.main()

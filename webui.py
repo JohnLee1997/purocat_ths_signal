@@ -1017,13 +1017,19 @@ class WebUI(QObject):
     # ---------- 「总信号」：换一个做法，或者点了刷新 ----------
     def set_mode(self, data):
         """「总信号」里选了下拉框（mode），或者点了刷新（refresh）。引擎存下来、马上重算一遍，小猫播报一段汇总。
-        监控关着的话引擎不会自己重算：这儿替它算一遍，行情里的档马上换成新做法的。"""
+        监控关着的话引擎不会自己重算：这儿替它算一遍，行情里的档马上换成新做法的。
+        点刷新还把买卖两边的信号历史整个按现行规则、按「信号周期测算」选的周期重算一遍。"""
         if not isinstance(data, dict):
             raise ValueError("请求格式不对")
         mode = self.monitor.set_mode(str(data.get("mode", "")), bool(data.get("refresh")))
         if not self.monitor.is_on():
             self._classified_at = 0.0
             self._reclassify()
+        if data.get("refresh"):
+            try:
+                self.rebuild_signals(("buy", "reduce"))
+            except Exception as e:  # noqa: BLE001 - 回算失败不挡着换做法
+                self.log("刷新时回算信号历史没成：%s" % e)
         return {"mode": mode, "modes": [[m[0], m[1], m[3]] for m in periods.MODES]}
 
     # ---------- 监控开关 ----------

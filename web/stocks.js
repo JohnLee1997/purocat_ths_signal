@@ -440,8 +440,10 @@
         mark.pending ? el('span', { class: 'ths-ai ths-ai-think', title: 'AI 正在解读这一只', text: 'AI 解读中' })
           : mark.unread ? el('span', { class: 'ths-ai', title: '有没看过的 AI 解读，点「AI 解读」看', text: 'AI 新' }) : null,
         el('span', { class: 'ths-price ' + tone, text: q ? q.priceText : '--' }),
-        badge(item.side, item.side ? (state.labels[item.side] || item.side) : '', why,
-          item.side ? () => { open ? revealed.delete(item.symbol) : revealed.add(item.symbol); drawBody(); } : null)),
+        item.gain && item.gain.open                                     // 前面有买点还没卖：右上角标「信号持仓中」（盖过档位；没买点过才是先观望）
+          ? badge('buy', '信号持仓中', '前面有买点、还没等到卖点：' + item.gain.text, () => { open ? revealed.delete(item.symbol) : revealed.add(item.symbol); drawBody(); })
+          : badge(item.side, item.side ? (state.labels[item.side] || item.side) : '', why,
+            item.side ? () => { open ? revealed.delete(item.symbol) : revealed.add(item.symbol); drawBody(); } : null)),
       el('div', { class: 'ths-row' },
         el('span', { class: 'ths-chg ' + tone, text: q ? q.changeText + '  ' + q.pctText : '--'}),
         el('span', { class: 'ths-time', text: q ? q.time : '' })));
@@ -2138,7 +2140,7 @@
     }));
     box.append(el('section', { class: 'menu-card' }, title('其他'),
       el('div', { class: 'setting-row' },
-        el('label', { class: 'setting-label', text: '信号周期测算' }), spanSelect),
+        el('label', { class: 'setting-label', text: '信号周期测算' }), wrap(spanSelect)),
       el('div', { class: 'ths-tip', text: '换了买入 / 卖出（建议买入 / 建议卖出）的规则，或者换了这个周期，就把买卖两边的信号历史整个删掉，按现行规则在这段周期里重新算一遍——行情页的信号盈亏、信号胜率跟着新账走。' }),
       toggle('开机自动启动', state.autostart, '开机登录后自己启动信号助手（和小猫）', () => settle(async () => {
         await api('autostart', { on: !state.autostart });

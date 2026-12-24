@@ -327,6 +327,10 @@ class PetApp:
                 self.monitor.archive.maybe_daily()      # （盘中会等收盘再补；今天的已经齐了就不动）
             except Exception as e:  # noqa: BLE001
                 log("K 线存档没启动：%s" % e)
+            try:                                        # 每次启动都把买卖信号的历史按现行规则整个重算一遍：
+                self.web.rebuild_signals(("buy", "reduce"))   # 已删规则的旧信号全部清掉，盈亏/胜率按新账走
+            except Exception as e:  # noqa: BLE001
+                log("启动时回算信号历史没成：%s" % e)
         if not demo:
             state = kurocat.health()
             pet_text = "（KuroCat %s%s）" % (state["version"], "，带「股票」页签" if kurocat.has_tab(state) else "") \
