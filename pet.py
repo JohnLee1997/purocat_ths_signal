@@ -375,7 +375,8 @@ class PetApp:
             self.pet.holdings_say(lines, seconds)
         else:
             self.pet.say(lines, seconds)
-        if kind in ("report", "pre", "post") and not self.demo and self.cfg.getboolean("report", "popup", fallback=True):
+        if kind in ("report", "pre", "post") and not self.demo and self.windows_notify() \
+                and self.cfg.getboolean("report", "popup", fallback=True):
             threading.Thread(target=self._notify_report, args=(lines,), daemon=True).start()
 
     def on_holdings(self, final):
@@ -389,6 +390,10 @@ class PetApp:
     def say_holdings(self):
         """模拟持仓板块上的「让小猫说一遍」。空仓的话引擎什么都不说。"""
         self.monitor.say_holdings()
+
+    def windows_notify(self):
+        """「提醒」页的 Windows 通知开关（默认开着）：关了就不弹系统通知、不响提示音。"""
+        return bool(self.store.settings().get("windowsNotify", True))
 
     def on_save_file(self, name, blob):
         """「导出（zip）」打包完成：弹系统保存窗口，选哪儿存哪儿（小猫窗口里网页那套下载会被拦）。"""
@@ -417,7 +422,7 @@ class PetApp:
         self.pet.show_alerts(alerts, self.cfg.getint("pet", "alert_seconds", fallback=45))
         for a in alerts:
             log("信号 %s｜%s" % (a["title"], a["body"].replace("\n", " ")))
-        if not self.demo:                        # 通知、响铃、网络推送都比较慢，放到后台去
+        if not self.demo and self.windows_notify():   # 通知、响铃、网络推送都比较慢，放到后台去
             threading.Thread(target=self._notify, args=(alerts,), daemon=True).start()
         if self.ai:                              # 出了信号、勾着的指标有异动：让 AI 解读这一只（开关没开就什么都不做）
             self.ai.alerts(alerts)

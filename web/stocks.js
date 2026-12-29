@@ -1883,7 +1883,12 @@
         R.holdings.steps, R.holdings.minutes, (value) => api('remind', { holdingsMinutes: value }))));
     box.append(el('section', { class: 'menu-card' },
       toggle('闲聊唠嗑', R.chat, '', () => settle(() => api('remind', { chat: !R.chat }))),
-      el('div', { class: 'ths-tip', text: '开着：启动后打个招呼；盘中每检查一遍、没有新信号就唠一句；午休、收盘后、周末隔一阵说一句技术面。关掉：只剩定时播报和信号提醒。' })));
+      el('div', { class: 'ths-tip', text: '开着：启动后打个招呼；盘中每检查一遍、没有新信号就唠一句；午休、收盘后、周末隔一阵说一句技术面。关掉：只剩定时播报和信号提醒。' }),
+      R.windows === undefined ? null : el('div', { class: 'card-divider' }),   // 信号助手还没更新到带这个开关的那一版：不画
+      R.windows === undefined ? null : toggle('Windows 通知', R.windows, '',
+        () => settle(() => api('remind', { windows: !R.windows }))),
+      R.windows === undefined ? null : el('div', { class: 'ths-tip',
+        text: '开着：信号提醒和定时播报除了小猫头顶的气泡，还会弹一条 Windows 系统通知（带提示音，会留在操作中心里；config.ini 里配了的手机推送也一起发）。关掉：只剩小猫自己的气泡，桌面清静了。' })));
 
     const faces = el('section', { class: 'menu-card' },
       title('表情联动'),

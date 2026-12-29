@@ -705,6 +705,7 @@ class WebUITests(unittest.TestCase):
         self.assertEqual([s for s, _ in remind["checkSteps"]], [15, 30, 60, 120, 300, 900, 1800, 3600])
         self.assertEqual([n for n, _ in remind["repeatSteps"]], [0, 1, 2, 3, 5, 10, 20])
         self.assertEqual((remind["check"], remind["repeat"], remind["chat"]), (15, 0, True))
+        self.assertEqual(remind["windows"], True)                # Windows 通知默认开着
         self.assertEqual(remind["checkSteps"][2], [60, "1 分钟"])
         self.assertEqual((remind["repeatSteps"][0][1], remind["repeatSteps"][-1][1]), ("每天都提醒", "隔 20 个交易日"))
         self.assertEqual((remind["closedChat"], remind["closedChatSteps"]), (30, [[1, "1 分钟"], [2, "2 分钟"], [5, "5 分钟"], [10, "10 分钟"],
@@ -728,12 +729,16 @@ class WebUITests(unittest.TestCase):
         self.assertEqual(self.monitor.touched, 1)
         self.assertEqual(self.seen, [])                           # 不用让小猫说"设置已更新"
         self.assertEqual(self.ok("/api/remind", {"chat": True})["remind"]["check"], 300)        # 只改传来的那一项
+        data = self.ok("/api/remind", {"windows": False})                        # Windows 通知开关：关了不再弹系统通知
+        self.assertEqual((data["remind"]["windows"], self.store.settings()["windowsNotify"]), (False, False))
+        self.assertEqual(data["remind"]["chat"], True)                           # 别的设置不动
+        self.assertEqual(self.ok("/api/remind", {"windows": True})["remind"]["windows"], True)
         self.assertEqual(self.store.settings()["closedChatMinutes"], 1)
         self.assertTrue(self.store.settings()["chat"])
         for bad in ({"check": 7}, {"repeat": "5"}, {"check": True}, {"closedChat": 3}, {"closedChat": "5"}, {"nothing": 1}):
             code, data = self.post("/api/remind", bad)
             self.assertEqual((code, data["ok"]), (200, False), bad)
-        self.assertEqual((self.store.settings()["checkSeconds"], self.monitor.touched), (300, 2))
+        self.assertEqual((self.store.settings()["checkSeconds"], self.monitor.touched), (300, 4))   # 4 次改成功，2 次坏的没存
 
     def test_expressions(self):
         data = self.ok("/api/remind/face", {"kind": "reduce", "action": "angry"})

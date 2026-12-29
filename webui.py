@@ -424,6 +424,7 @@ class WebUI(QObject):
                            else step(settings.get("closedChatMinutes"), CLOSED_CHAT_STEPS, CLOSED_CHAT_STEPS[-2])),
             "closedChatSteps": [[n, "%d 分钟" % n] for n in CLOSED_CHAT_STEPS],
             "chat": bool(settings.get("chat", True)),
+            "windows": bool(settings.get("windowsNotify", True)),   # Windows 系统通知（弹窗+提示音）：提醒页能关
             "faces": self._faces(settings),
             # 表情联动的几行：方向的名字跟着它现在叫的（自己建的方向排在最后）
             "alertKinds": [list(x) for x in kurocat.alert_kinds(dirs)],
@@ -1086,6 +1087,8 @@ class WebUI(QObject):
                 fields[name] = value
         if "chat" in data:
             fields["chat"] = bool(data["chat"])
+        if "windows" in data:
+            fields["windowsNotify"] = bool(data["windows"])
         holdings = {}                              # 持仓盈亏提醒的开关、间隔：存在模拟持仓那儿，它自己校验
         if "holdings" in data:
             holdings["on"] = data["holdings"]
