@@ -248,6 +248,18 @@ class WebUI(QObject):
             return None
         return {"win": win, "total": total, "rate": round(win * 100.0 / total), "sum": round(ssum, 1)}
 
+    def strategy_stats(self):
+        """这套战法回溯下来自选的成绩：总收益是赚的股票几只、有信号总收益的股票几只（胜率%）。
+        每只的账和行情卡「信号总收益」同一套（做完的段加总）。"""
+        wins, has = 0, 0
+        for w in self.store.watchlist():
+            got = self._gain_wins(w["symbol"])
+            if got:
+                has += 1
+                if got["sum"] > 0:
+                    wins += 1
+        return {"wins": wins, "stocks": has, "rate": round(wins * 100.0 / has) if has else None}
+
     def gain_trades(self, symbol):
         """信号收益历史：做完的每一段——编号（按开仓先后）、开仓/平仓的日子和收盘价、波段收益。
         和「信号总收益」同一套账（找不到开平那天收盘价的段两头都不进）。新的在前。"""
@@ -402,6 +414,7 @@ class WebUI(QObject):
             "dataTime": self.monitor.data_time(), "nextFetch": self.monitor.next_fetch(),
             "bars": self.bars_state(),                       # K 线缓存：几个文件、多大（设置页导出/导入那一行）
             "signalSpan": self._span(), "spanOptions": self._span_options(),   # 「信号周期测算」：回算信号历史用多远
+            "strategies": dict(self.store.strategies(), stats=self.strategy_stats()),   # 战法：激活哪套、有几套、回溯成绩
         }
 
     def _faces(self, settings):
@@ -1034,6 +1047,31 @@ class WebUI(QObject):
         self._rebuild_side(side)
         return {}
 
+    def switch_strategy(self, name):
+        """换一套战法：信号整包换，小猫马上按新的一套盯盘；买卖信号的历史也整包按新规则重算
+        （自选的回溯、盈亏、胜率全跟着新账走）。"""
+        with self.lock:
+            self.store.switch_strategy(name)
+        self.changed.emit()
+        self.rebuild_signals(("buy", "reduce"))
+        return {"strategies": dict(self.store.strategies(), stats=self.strategy_stats()), "rules": self.state()["rules"]}
+
+    def new_strategy(self, name):
+        """新建一套空的战法并马上激活它：先到「信号」里把买、卖、准备入场的信号一条条加进来。"""
+        with self.lock:
+            self.store.new_strategy(name)
+        self.changed.emit()
+        self.rebuild_signals(("buy", "reduce"))       # 空的：把旧信号的历史清干净
+        return {"strategies": dict(self.store.strategies(), stats=self.strategy_stats()), "rules": self.state()["rules"]}
+
+    def delete_strategy(self, name):
+        """删一套战法（删的是激活的那套，就切到剩下按名字排头一套）。历史照新账重算。"""
+        with self.lock:
+            self.store.delete_strategy(name)
+        self.changed.emit()
+        self.rebuild_signals(("buy", "reduce"))
+        return {"strategies": dict(self.store.strategies(), stats=self.strategy_stats()), "rules": self.state()["rules"]}
+
     def trial_rule(self, rule, symbol):
         """一条规则最近几次成立在哪天，最新这根 K 线上成不成立。没起名字的草稿也能试。按现在的做法算。"""
         if not isinstance(rule, dict):
@@ -1572,6 +1610,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.toggle_rule(data.get("index"), data.get("on")))
         if path == "/api/rules/delete":
             return self._run(lambda: owner.delete_rule(data.get("index")))
+        if path == "/api/strategy/switch":              # 换一套战法：信号整包换、回溯整包重算
+            return self._run(lambda: owner.switch_strategy(str(data.get("name", ""))))
+        if path == "/api/strategy/new":                 # 新建一套（空的）并马上激活
+            return self._run(lambda: owner.new_strategy(str(data.get("name", ""))))
+        if path == "/api/strategy/delete":              # 删一套（删的是激活的那套就切到下一套）
+            return self._run(lambda: owner.delete_strategy(str(data.get("name", ""))))
         if path == "/api/signal/span":                   # 「信号周期测算」：回算买卖信号历史的周期
             return self._run(lambda: owner.set_signal_span(data))
         if path == "/api/trial/rule":

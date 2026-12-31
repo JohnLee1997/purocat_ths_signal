@@ -153,6 +153,66 @@ class Store:
     def save_rules(self, rules_list):
         _write(self._p("rules.json"), rules_list)
 
+    # ---------- 战法：几套信号（买入+卖出+准备入场……）整包换着用 ----------
+    # 激活那套的规则就是 rules.json（盯盘、回溯全认它）；别的整套存在 strategies.json 里，
+    # 切换 = 两边互换。老库第一次来：现有规则自动归进「布林带战法」并激活。
+    def _strategies(self):
+        data = _read(self._p("strategies.json"), None)
+        if not isinstance(data, dict) or not str(data.get("active") or "").strip() \
+                or not isinstance(data.get("others"), dict):
+            data = {"active": "布林带战法", "others": {}}
+            _write(self._p("strategies.json"), data)
+        return {"active": str(data["active"]), "others": {str(k): v for k, v in data["others"].items()}}
+
+    def strategies(self):
+        """所有战法的名字、现在激活的是哪套（页面上下拉换着用）。"""
+        data = self._strategies()
+        return {"active": data["active"], "names": [data["active"]] + sorted(data["others"])}
+
+    def switch_strategy(self, name):
+        """换一套激活：原来那套整套存回去，新这套写进 rules.json。名字不存在报错。"""
+        data = self._strategies()
+        if name == data["active"]:
+            return name
+        if name not in data["others"]:
+            raise ValueError("没有这个战法：%s" % name)
+        data["others"][data["active"]] = self.rules() or []
+        self.save_rules(data["others"].pop(name))
+        data["active"] = name
+        _write(self._p("strategies.json"), data)
+        return name
+
+    def new_strategy(self, name):
+        """新建一套空的（信号一条条往里加）并马上激活它；原来那套整套存回去。"""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("给战法起个名字")
+        data = self._strategies()
+        if name == data["active"] or name in data["others"]:
+            raise ValueError("已经有叫这个名字的战法了")
+        data["others"][data["active"]] = self.rules() or []
+        self.save_rules([])
+        data["active"] = name
+        _write(self._p("strategies.json"), data)
+        return name
+
+    def delete_strategy(self, name):
+        """删一套。删的要是激活的那套：剩下的按名字排头一套顶上；一套都不剩不给删。返回删完以后激活的是谁。"""
+        data = self._strategies()
+        if name == data["active"]:
+            if not data["others"]:
+                raise ValueError("至少得留一套战法")
+            nxt = sorted(data["others"])[0]
+            self.save_rules(data["others"].pop(nxt))
+            data["active"] = nxt
+            _write(self._p("strategies.json"), data)
+            return nxt
+        if name not in data["others"]:
+            raise ValueError("没有这个战法：%s" % name)
+        del data["others"][name]
+        _write(self._p("strategies.json"), data)
+        return data["active"]
+
     # ---------- 设置 ----------
     def settings(self):
         return _read(self._p("settings.json"), {})

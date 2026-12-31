@@ -49,6 +49,7 @@
   const barsUI = { text: '', ok: true, timer: null };      // 「K线数据」卡里那行提示：记在模块里，页面几秒一重画也丢不了
   const jobsUI = { poll: null, archive: null, export: null };   // 补档/导出的进度：跑着的时候 1.5 秒问一回 /api/data/jobs
   let ruleEdit = null;                    // null = 没在编辑规则；见 openRule
+  const stratUI = { name: '' };           // 「战法」卡里新建那行的名字输入（重画不丢）
   let confirmKey = '';                    // 删除按钮点第一下变成"确认删除？"
   let srcUI = freshSource();               // 「设置」里添加数据源的表单写到哪儿了；open = 表单露不露着
   let tested = null;                       // 「测一下」的结果：{ key, ok, text }
@@ -1509,9 +1510,48 @@
       el('div', { class: 'ths-tip', text: pick[2] }));      // 风险提示在页面的最底下，每个子页都有（footnote）
   }
 
+  // 战法：几套信号（买入+卖出+准备入场……）整包换着用。激活哪套，小猫按哪套盯盘，
+  // 自选的回溯（信号历史、盈亏、胜率）整包按它重算；下面的信号卡就是激活这套的内容。
+  function stratBadge() {                 // 战法回溯的成绩：赚的股票数/有信号总收益的股票数（胜率%）。战法里每条信号共用这一个数
+    const st = state.strategies && state.strategies.stats;
+    if (!st || !st.stocks) return null;
+    return badge(st.rate >= 50 ? 'buy' : 'reduce', st.wins + '/' + st.stocks + ' 只（' + st.rate + '%）',
+      '这套战法在「信号周期测算」选的周期里回溯下来：自选里做过信号、有信号总收益的 ' + st.stocks + ' 只股票，'
+      + st.wins + ' 只的总收益是赚的。赚的股票过半标红，不过半标绿。');
+  }
+
+  function strategyCard() {
+    const S = state.strategies;
+    const sel = el('select', { class: 'lang-select', 'aria-label': '战法' },
+      S.names.map((n) => el('option', { value: n, text: n, selected: n === S.active })));
+    sel.addEventListener('change', () => act(async () => {      // 下拉一换就整包切换：回溯马上按新的重算
+      await api('strategy/switch', { name: sel.value });
+      say('已换成「' + sel.value + '」，信号历史、盈亏、胜率都按它重算了', 'ok');
+    }));
+    const name = input('新战法的名字，比如：均线战法', stratUI.name, '新战法的名字');
+    name.maxLength = 30;
+    name.addEventListener('input', () => { stratUI.name = name.value; });
+    return el('section', { class: 'menu-card' }, title('战法'),
+      el('div', { class: 'ths-item' },
+        sel,
+        stratBadge()),
+      el('div', { class: 'ths-tip',
+        text: '激活哪套，小猫就按哪套信号盯盘，自选的回溯（信号历史、盈亏、胜率）也整包按它重算。下面的信号就是激活这套的内容，改它们只改这套。' }),
+      el('div', { class: 'ths-btns' },
+        name,
+        mini('新建并激活', () => act(async () => {
+          await api('strategy/new', { name: stratUI.name.trim() });
+          stratUI.name = '';
+          say('新战法建好并激活了：到下面把买入、卖出、准备入场的信号一条条加进来', 'ok');
+        })),
+        dangerButton('strategy:' + S.active, () => api('strategy/delete', { name: S.active }))),
+      el('div', { class: 'ths-tip', text: '新建的是空战法，建好马上激活（旧的那套整套存着，下拉随时切回来）；删除删的是下拉选中的这套，删激活的那套会切到剩下按名字排的第一套。' }));
+  }
+
   function rulesView() {
     const box = el('div', { class: 'ths-view' }, picker(), trialBox());
     if (state.modes) box.append(modeCard());         // 信号助手还没更新到带「总信号」的那一版：没有这一项，页面和原来一样
+    if (state.strategies) box.append(strategyCard());   // 信号助手还没更新到带战法的那一版：不画这张卡
     box.append(el('section', { class: 'menu-card' }, title('方向'),
       el('div', { class: 'ths-tip', text: '内置的建议买入 / 准备入场 / 建议卖出能改名换色，不能删；自己建的能改也能删（有规则在用的先改那些规则的方向）。' }),
       el('div', { class: 'ths-btns' },
@@ -1525,7 +1565,8 @@
         el('div', { class: 'ths-item' },
           toggle(rule.name || '（没有名字）', on, on ? '点一下停用' : '点一下启用',
             () => act(() => api('rules/toggle', { index, on: !on }))),
-          badge(rule.side, label, '规则成立时，这只股票在行情里标成「' + label + '」。' + (rule.effect || ''))),
+          badge(rule.side, label, '规则成立时，这只股票在行情里标成「' + label + '」。' + (rule.effect || '')),
+          stratBadge()),
         el('div', { class: 'ths-muted', text: rule.describe }),
         el('div', { class: 'ths-tip', text: rule.effect }),
         // 条件里有换手率、量比、成交额的规则：周线、月线做法里整条按日线算（那三项只有日线上有数），要说明白

@@ -243,7 +243,10 @@ class WebUITests(unittest.TestCase):
             "ok", "monitoring", "status", "market", "watchlist", "quotes", "labels", "order", "sides", "colors", "nameMax",
             "library", "enabled", "daysMax", "validMax", "rules", "rulesOn", "remind", "autostart", "mode", "modes", "disclaimer",
             "unit", "validWords", "sources", "kinds", "builtins", "need", "schedule", "watching", "dataTime", "nextFetch",
-            "explain", "ai", "pf", "screens", "bars", "signalSpan", "spanOptions"]))
+            "explain", "ai", "pf", "screens", "bars", "signalSpan", "spanOptions", "strategies"]))
+        self.assertEqual(state["strategies"]["active"], "布林带战法")     # 老库第一次来：现有规则归进布林带战法并激活
+        for key in ("wins", "stocks", "rate"):
+            self.assertIn(key, state["strategies"]["stats"])
         self.assertIsNone(state["pf"])                                   # 这个服务没带模拟持仓（演示模式就这样）：自选页不画那个板块
         self.assertIsNone(state["remind"]["holdings"])
         self.assertEqual(state["rulesOn"], len(rules.DEFAULT_RULES))      # 启用了几条规则：都启用着
@@ -1371,6 +1374,50 @@ class GainTests(WebUITests):
             return {"starts": list(starts_by_rule.get(rule.get("name"), [])), "dates": [],
                     "latest": False, "lines": [], "daily": False}
         self.monitor.trial_rule = fake
+
+    def test_strategies_switch_new_delete(self):
+        """战法：现有信号整包归进「布林带战法」；切换/新建/删除都把买卖历史整包按新规则重算；
+        战法成绩 = 自选里总收益是赚的股票数 / 有信号总收益的股票数（胜率%）。"""
+        self.alert("sh600519", "buy", "2026-12-01")               # 两段：+10.0、-6.7 → 总收益 +3.3，赚
+        self.alert("sh600519", "reduce", "2026-12-05")
+        self.alert("sh600519", "buy", "2026-12-10")
+        self.alert("sh600519", "reduce", "2026-12-15")
+        self.alert("sz000001", "buy", "2026-12-01")               # 一段 +5.0，赚
+        self.alert("sz000001", "reduce", "2026-12-10")
+        _, state = self.call("GET", "/api/state")
+        self.assertEqual((state["strategies"]["active"], state["strategies"]["stats"]),
+                         ("布林带战法", {"wins": 2, "stocks": 2, "rate": 100}))   # 老库第一次来：现有规则归进布林带战法
+        # 新建一套空的并马上激活：原来那套整套存档，规则清空，旧信号的历史也清干净
+        self.fake_backtest({"回测买": ["2026-12-01"], "均线买": ["2026-12-01"]})
+        self.ui.save_rule(self.buy_rule("回测买"), -1)          # 这条算「布林带战法」的：整套存档带着它
+        _, data = self.call("POST", "/api/strategy/new", {"name": "均线战法"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual((data["strategies"]["active"], data["strategies"]["names"]),
+                         ("均线战法", ["均线战法", "布林带战法"]))
+        self.assertEqual(self.store.rules(), [])
+        self.assertEqual(self.store.alerts()["history"], [])
+        self.assertEqual(data["strategies"]["stats"]["stocks"], 0)   # 空战法：还没有成绩
+        # 新战法里加一条信号：默认启用，回算马上有历史
+        self.ui.save_rule(self.buy_rule("均线买"), -1)
+        self.assertEqual([r["name"] for r in self.store.rules()], ["均线买"])
+        self.assertEqual(sorted((h["symbol"], h["side"], h.get("scope")) for h in self.store.alerts()["history"]),
+                         [("sh600519", "buy", "回算"), ("sz000001", "buy", "回算")])
+        # 切回布林带战法：原来那套的信号原样回来，历史又按它重算
+        _, data = self.call("POST", "/api/strategy/switch", {"name": "布林带战法"})
+        self.assertTrue(data["ok"], data)
+        self.assertIn("回测买", [r["name"] for r in self.store.rules()])     # 整套内容原样回来
+        self.assertEqual(sorted(h["symbol"] for h in self.store.alerts()["history"] if h.get("scope") == "回算"),
+                         ["sh600519", "sz000001"])
+        # 删除：删激活的那套，剩下的按名字排顶上；最后一套不给删；重名不给建
+        _, data = self.call("POST", "/api/strategy/delete", {"name": "布林带战法"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["strategies"]["active"], "均线战法")
+        _, data = self.call("POST", "/api/strategy/delete", {"name": "均线战法"})
+        self.assertFalse(data["ok"])
+        _, data = self.call("POST", "/api/strategy/new", {"name": "均线战法"})
+        self.assertFalse(data["ok"])
+        _, data = self.call("POST", "/api/strategy/switch", {"name": "没有的战法"})
+        self.assertFalse(data["ok"])
 
     def buy_rule(self, name="回测买"):
         return {"name": name, "side": "buy", "enabled": True, "valid": 3,
