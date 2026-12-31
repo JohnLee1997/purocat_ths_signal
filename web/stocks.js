@@ -1511,8 +1511,8 @@
   }
 
   // 战法：几套信号（买入+卖出+准备入场……）整包换着用。激活哪套，小猫按哪套盯盘，
-  // 自选的回溯（信号历史、盈亏、胜率）整包按它重算；下面的信号卡就是激活这套的内容。
-  function stratBadge() {                 // 战法回溯的成绩：赚的股票数/有信号总收益的股票数（胜率%）。战法里每条信号共用这一个数
+  // 自选的回溯（信号历史、盈亏、胜率）整包按它重算。每套一块，展开看信号、块里建信号。
+  function stratBadge() {                 // 战法回溯的成绩：赚的股票数/有信号总收益的股票数（胜率%）
     const st = state.strategies && state.strategies.stats;
     if (!st || !st.stocks) return null;
     return badge(st.rate >= 50 ? 'buy' : 'reduce', st.wins + '/' + st.stocks + ' 只（' + st.rate + '%）',
@@ -1520,43 +1520,72 @@
       + st.wins + ' 只的总收益是赚的。赚的股票过半标红，不过半标绿。');
   }
 
-  function strategyCard() {
+  function strategyBlocks() {             // 一套战法一块：头上一行是名字＋信号名单＋激活中；点开看每条信号
     const S = state.strategies;
-    const sel = el('select', { class: 'lang-select', 'aria-label': '战法' },
-      S.names.map((n) => el('option', { value: n, text: n, selected: n === S.active })));
-    sel.addEventListener('change', () => act(async () => {      // 下拉一换就整包切换：回溯马上按新的重算
-      await api('strategy/switch', { name: sel.value });
-      say('已换成「' + sel.value + '」，信号历史、盈亏、胜率都按它重算了', 'ok');
-    }));
+    const blocks = S.list.map((strat) => {
+      const active = !!strat.active;
+      const names = strat.rules.map((r) => r.name).join('、');
+      const head = el('div', { class: 'card-head' },
+        el('span', { class: 'card-title', text: strat.name }),
+        el('span', { class: 'ths-muted', text: strat.rules.length ? '【' + names + '】' : '【空】' }),
+        active ? badge('buy', '激活中', '小猫现在按这套盯盘；自选的信号历史、盈亏、胜率都是这套的账。') : null);
+      const rows = strat.rules.map((rule, index) => {
+        const label = rule.sideLabel || rule.side;
+        return el('div', { class: 'ths-item' },
+          toggle(rule.name || '（没有名字）', rule.enabled !== false, active ? (rule.enabled !== false ? '点一下停用' : '点一下启用') : '',
+            active ? () => act(() => api('rules/toggle', { index, on: rule.enabled === false })) : null),
+          badge(rule.side, label, '这条信号成立时，这只股票在行情里标成「' + label + '」。'),
+          stratBadge(),
+          el('div', { class: 'ths-btns' },
+            active ? mini('试算', () => { trial = null; runTrial('rule', { rule, symbol }); }) : null,
+            mini('编辑', () => openRule(index, strat.name)),
+            dangerButton('srule:' + strat.name + ':' + index, () => active
+              ? api('rules/delete', { index })
+              : api('strategy/rule-delete', { name: strat.name, index }))));
+      });
+      if (!strat.rules.length) rows.push(el('div', { class: 'ths-tip', text: '这套还是空的：点下面的「新建信号」，把买入、卖出、准备入场一条条加进来。' }));
+      return el('section', { class: 'menu-card' }, head,
+        el('div', { class: 'ths-item' }, stratBadge(),
+          active ? null : mini('激活', () => act(async () => {
+            await api('strategy/switch', { name: strat.name });
+            say('已激活「' + strat.name + '」，信号历史、盈亏、胜率都按它重算了', 'ok');
+          })),
+          dangerButton('strategy:' + strat.name, () => api('strategy/delete', { name: strat.name }))),
+        el('div', { class: 'ths-tip', text: active
+          ? '激活中：小猫按这套盯盘，自选的回溯按它算。改这套里的信号马上生效、马上重算。'
+          : '没激活：这套里的信号改了存在档里，不影响现在盯盘的账；点「激活」整套换上来，回溯马上按它重算。' }),
+        rows,
+        el('div', { class: 'ths-btns' },
+          mini('+ 新建信号', () => openRule(-1, strat.name))));
+    });
     const name = input('新战法的名字，比如：均线战法', stratUI.name, '新战法的名字');
     name.maxLength = 30;
     name.addEventListener('input', () => { stratUI.name = name.value; });
-    return el('section', { class: 'menu-card' }, title('战法'),
-      el('div', { class: 'ths-item' },
-        sel,
-        stratBadge()),
-      el('div', { class: 'ths-tip',
-        text: '激活哪套，小猫就按哪套信号盯盘，自选的回溯（信号历史、盈亏、胜率）也整包按它重算。下面的信号就是激活这套的内容，改它们只改这套。' }),
+    blocks.push(el('section', { class: 'menu-card' }, title('新建战法'),
       el('div', { class: 'ths-btns' },
         name,
-        mini('新建并激活', () => act(async () => {
+        mini('新建（空的，建好就激活）', () => act(async () => {
           await api('strategy/new', { name: stratUI.name.trim() });
           stratUI.name = '';
-          say('新战法建好并激活了：到下面把买入、卖出、准备入场的信号一条条加进来', 'ok');
-        })),
-        dangerButton('strategy:' + S.active, () => api('strategy/delete', { name: S.active }))),
-      el('div', { class: 'ths-tip', text: '新建的是空战法，建好马上激活（旧的那套整套存着，下拉随时切回来）；删除删的是下拉选中的这套，删激活的那套会切到剩下按名字排的第一套。' }));
+          say('新战法建好并激活了：展开它，把买入、卖出、准备入场的信号一条条加进来', 'ok');
+        }))),
+      el('div', { class: 'ths-tip', text: '新建的是空战法，建好马上激活（原来那套整套存着，随时点它上面的「激活」切回来）。' })));
+    return blocks;
   }
 
   function rulesView() {
     const box = el('div', { class: 'ths-view' }, picker(), trialBox());
     if (state.modes) box.append(modeCard());         // 信号助手还没更新到带「总信号」的那一版：没有这一项，页面和原来一样
-    if (state.strategies) box.append(strategyCard());   // 信号助手还没更新到带战法的那一版：不画这张卡
     box.append(el('section', { class: 'menu-card' }, title('方向'),
       el('div', { class: 'ths-tip', text: '内置的建议买入 / 准备入场 / 建议卖出能改名换色，不能删；自己建的能改也能删（有规则在用的先改那些规则的方向）。' }),
       el('div', { class: 'ths-btns' },
         mini('管理方向', () => openSideForm(true)))));
     box.append(sideForm && !ruleEdit ? sideFormCard(null) : null);   // 不进规则编辑也能改方向、删自己建的方向
+    if (state.strategies) {                          // 战法：一套一块（旧版信号助手没有这一项，页面还是原来的规则卡）
+      box.append(...strategyBlocks());
+      box.append(ruleEdit ? ruleEditor() : null);    // 信号编辑卡：从哪个战法块里点开的就存回哪套
+      return box;
+    }
     if (!state.rules.length) box.append(el('div', { class: 'wardrobe-status-msg', text: '还没有规则。每只自选归到哪一档，全看这里的规则：哪条最近成立过、还在有效期内，行情里就标成那条规则的方向；都没有就是先观望。' }));
     state.rules.forEach((rule, index) => {
       const on = rule.enabled !== false;
@@ -1565,8 +1594,7 @@
         el('div', { class: 'ths-item' },
           toggle(rule.name || '（没有名字）', on, on ? '点一下停用' : '点一下启用',
             () => act(() => api('rules/toggle', { index, on: !on }))),
-          badge(rule.side, label, '规则成立时，这只股票在行情里标成「' + label + '」。' + (rule.effect || '')),
-          stratBadge()),
+          badge(rule.side, label, '规则成立时，这只股票在行情里标成「' + label + '」。' + (rule.effect || ''))),
         el('div', { class: 'ths-muted', text: rule.describe }),
         el('div', { class: 'ths-tip', text: rule.effect }),
         // 条件里有换手率、量比、成交额的规则：周线、月线做法里整条按日线算（那三项只有日线上有数），要说明白
@@ -1580,12 +1608,15 @@
     return box;
   }
 
-  function openRule(index) {
-    const r = index >= 0 ? state.rules[index] : null;
+  function openRule(index, stratName) {
+    const strat = stratName && state.strategies
+      ? state.strategies.list.find((s) => s.name === stratName) : null;
+    const list = strat ? strat.rules : state.rules;
+    const r = index >= 0 ? list[index] : null;
     const usable = state.library.filter((x) => !x.error);
     const side = r && r.side ? r.side : 'buy';
     ruleEdit = {
-      index, name: r ? r.name : '', side,
+      index, strategy: strat ? strat.name : null, name: r ? r.name : '', side,
       valid: r && Number.isInteger(r.valid) ? r.valid : defaultValid(side),
       validTouched: !!r,                          // 新建的规则：换个方向，天数跟着换成那个方向的默认值，手动改过之后就不跟了
       note: (r && r.note) || '', expr0: r ? r.expr : '',     // 手写规则的说明：表达式没改，保存时就留着
@@ -1718,6 +1749,12 @@
       const rule = draft();                         // 试一遍校验，等它回来了再保存（按钮灰着的时候点不动）
       R.errors = (await api('rules/validate', { rule })).errors;
       if (R.errors.length) throw new Error(R.errors.join('\n'));
+      if (R.strategy && state.strategies && R.strategy !== state.strategies.active) {
+        await api('strategy/rule-save', { name: R.strategy, rule, index: R.index });   // 存进没激活的那套：档里改，不动现在盯盘的账
+        ruleEdit = null;
+        say('已存进「' + R.strategy + '」（这套还没激活，点它上面的「激活」整套换上来）', 'ok');
+        return;
+      }
       await api('rules/save', { rule, index: R.index });
       ruleEdit = null;
       say('已保存', 'ok');
@@ -1729,7 +1766,8 @@
     }
     drawConds();
 
-    return el('section', { class: 'menu-card ths-editor' }, title(R.index >= 0 ? '编辑规则' : '新建规则'),
+    return el('section', { class: 'menu-card ths-editor' }, title(R.index >= 0 ? '编辑信号' : '新建信号'),
+      R.strategy ? el('div', { class: 'ths-tip', text: '存进战法「' + R.strategy + '」。' }) : null,
       name,
       title('方向'),
       el('div', { class: 'ths-sides', role: 'radiogroup', 'aria-label': '方向' },

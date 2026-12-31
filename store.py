@@ -165,9 +165,30 @@ class Store:
         return {"active": str(data["active"]), "others": {str(k): v for k, v in data["others"].items()}}
 
     def strategies(self):
-        """所有战法的名字、现在激活的是哪套（页面上下拉换着用）。"""
+        """所有战法的名字、现在激活的是哪套（激活的排头一个，其余按名字排）。"""
         data = self._strategies()
         return {"active": data["active"], "names": [data["active"]] + sorted(data["others"])}
+
+    def strategy_rules(self, name):
+        """哪一套战法的信号清单（激活的那套就是 rules.json）。没有这个战法报错。"""
+        data = self._strategies()
+        if name == data["active"]:
+            return self.rules() or []
+        rules = data["others"].get(name)
+        if not isinstance(rules, list):
+            raise ValueError("没有这个战法：%s" % name)
+        return rules
+
+    def save_strategy_rules(self, name, rules_list):
+        """把信号清单写回哪一套战法（激活的那套写 rules.json，马上生效；其余写进档里，激活了才生效）。"""
+        data = self._strategies()
+        if name == data["active"]:
+            self.save_rules(rules_list)
+            return
+        if name not in data["others"]:
+            raise ValueError("没有这个战法：%s" % name)
+        data["others"][name] = rules_list
+        _write(self._p("strategies.json"), data)
 
     def switch_strategy(self, name):
         """换一套激活：原来那套整套存回去，新这套写进 rules.json。名字不存在报错。"""

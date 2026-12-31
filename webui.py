@@ -378,6 +378,22 @@ class WebUI(QObject):
                         "alert": name in alert, "basic": name in indicators.BASIC_SET})
         used = periods.periods_of(self.monitor.signal_mode())
         daily = used != ("day",)
+
+        def rule_views(rule_list):
+            """给页面看的规则（方向叫法、有效期说法、整条按日线算的标记……）：战法里每套信号都要这么扮一遍。"""
+            return [dict(r, side=rules.side_of(r, dirs), valid=rules.valid_days(r, dirs), effect=rules.effect(r, used, dirs),
+                         describe=rules.describe(r, rules.BAR_UNIT[used[0]]), sideLabel=rules.side_label(rules.side_of(r, dirs), dirs),
+                         sideColor=dirs.colors.get(rules.side_of(r, dirs)),
+                         # 条件里有换手率、量比、成交额的规则整条按日线算（周线、月线做法里要标出来）
+                         daily=bool(daily and rules.uses_basics(r)),
+                         # 这条规则的方向被删了：现在按建议买入算，页面上要提醒一句
+                         lost=not (r.get("side") in dirs.labels or r.get("side") in rules.LEGACY_SIDES))
+                    for r in rule_list if isinstance(r, dict)]
+
+        strat = self.store.strategies()
+        strat_list = [{"name": strat["active"], "active": True, "rules": rule_views(rule_list)}]
+        for name in strat["names"][1:]:                      # 没激活的那几套：信号也存在档里，块里能看能改
+            strat_list.append({"name": name, "active": False, "rules": rule_views(self.store.strategy_rules(name))})
         return {
             "monitoring": self.monitor.is_on(), "status": self.monitor.status_text(),
             "market": narrative.market_line(self.monitor),
@@ -393,14 +409,7 @@ class WebUI(QObject):
             "unit": rules.BAR_UNIT[used[0]], "validWords": rules.editor_words(used),
             "library": lib, "enabled": enabled, "daysMax": DAYS_MAX, "validMax": rules.VALID_MAX,
             "rulesOn": sum(1 for r in rule_list if isinstance(r, dict) and r.get("enabled", True)),   # 启用了几条规则：一条都没有的话行情卡片上要提醒先去添加
-            "rules": [dict(r, side=rules.side_of(r, dirs), valid=rules.valid_days(r, dirs), effect=rules.effect(r, used, dirs),
-                           describe=rules.describe(r, rules.BAR_UNIT[used[0]]), sideLabel=rules.side_label(rules.side_of(r, dirs), dirs),
-                           sideColor=dirs.colors.get(rules.side_of(r, dirs)),
-                           # 条件里有换手率、量比、成交额的规则整条按日线算（周线、月线做法里要标出来）
-                           daily=bool(daily and rules.uses_basics(r)),
-                           # 这条规则的方向被删了：现在按建议买入算，页面上要提醒一句
-                           lost=not (r.get("side") in dirs.labels or r.get("side") in rules.LEGACY_SIDES))
-                      for r in rule_list if isinstance(r, dict)],
+            "rules": rule_views(rule_list),
             "remind": self.remind(), "autostart": bool(self.is_autostart()),
             "pf": self.pf_view(),                                     # 模拟持仓：自选页顶上那个板块（没有这一项的就不画）
             "screens": self.screens_state(),                          # 选股：定义、上回结果、正在跑的进度
@@ -414,7 +423,7 @@ class WebUI(QObject):
             "dataTime": self.monitor.data_time(), "nextFetch": self.monitor.next_fetch(),
             "bars": self.bars_state(),                       # K 线缓存：几个文件、多大（设置页导出/导入那一行）
             "signalSpan": self._span(), "spanOptions": self._span_options(),   # 「信号周期测算」：回算信号历史用多远
-            "strategies": dict(self.store.strategies(), stats=self.strategy_stats()),   # 战法：激活哪套、有几套、回溯成绩
+            "strategies": {"active": strat["active"], "stats": self.strategy_stats(), "list": strat_list},   # 战法：每套一块，激活哪套、各套信号、回溯成绩
         }
 
     def _faces(self, settings):
@@ -1072,6 +1081,41 @@ class WebUI(QObject):
         self.rebuild_signals(("buy", "reduce"))
         return {"strategies": dict(self.store.strategies(), stats=self.strategy_stats()), "rules": self.state()["rules"]}
 
+    def save_strategy_rule(self, name, rule, index):
+        """把一条信号存进指定战法：激活的那套走老路（马上按它重算）；没激活的改在档里，
+        激活了才生效——不动现在盯盘的账。"""
+        if not isinstance(rule, dict):
+            raise ValueError("规则格式不对")
+        errors = self.validate_rule(rule)["errors"]
+        if errors:
+            raise ValueError("\n".join(errors))
+        with self.lock:
+            if name == self.store.strategies()["active"]:
+                self.save_rule(rule, index)          # 老路：rules.json + 按新规则重算（锁可重入）
+                return {}
+            rule_list = list(self.store.strategy_rules(name))
+            index = int(index)
+            if 0 <= index < len(rule_list):
+                rule.setdefault("enabled", rule_list[index].get("enabled", True))    # 改内容不动"启不启用"
+                rule_list[index] = rule
+            else:
+                rule.setdefault("enabled", True)
+                rule_list.append(rule)
+            self.store.save_strategy_rules(name, rule_list)
+        return {}
+
+    def delete_strategy_rule(self, name, index):
+        """从指定战法里删一条信号（没激活的那套删在档里，不动现在盯盘的账）。"""
+        with self.lock:
+            if name == self.store.strategies()["active"]:
+                return self.delete_rule(int(index))
+            rule_list = list(self.store.strategy_rules(name))
+            if not (0 <= int(index) < len(rule_list)):
+                raise ValueError("这套战法里没有这一条")
+            rule_list.pop(int(index))
+            self.store.save_strategy_rules(name, rule_list)
+        return {}
+
     def trial_rule(self, rule, symbol):
         """一条规则最近几次成立在哪天，最新这根 K 线上成不成立。没起名字的草稿也能试。按现在的做法算。"""
         if not isinstance(rule, dict):
@@ -1616,6 +1660,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._run(lambda: owner.new_strategy(str(data.get("name", ""))))
         if path == "/api/strategy/delete":              # 删一套（删的是激活的那套就切到下一套）
             return self._run(lambda: owner.delete_strategy(str(data.get("name", ""))))
+        if path == "/api/strategy/rule-save":           # 信号存进某一套战法（没激活的改在档里）
+            return self._run(lambda: owner.save_strategy_rule(str(data.get("name", "")), data.get("rule"), data.get("index", -1)))
+        if path == "/api/strategy/rule-delete":         # 从某一套战法里删信号
+            return self._run(lambda: owner.delete_strategy_rule(str(data.get("name", "")), data.get("index")))
         if path == "/api/signal/span":                   # 「信号周期测算」：回算买卖信号历史的周期
             return self._run(lambda: owner.set_signal_span(data))
         if path == "/api/trial/rule":

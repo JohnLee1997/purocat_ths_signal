@@ -1408,6 +1408,25 @@ class GainTests(WebUITests):
         self.assertIn("回测买", [r["name"] for r in self.store.rules()])     # 整套内容原样回来
         self.assertEqual(sorted(h["symbol"] for h in self.store.alerts()["history"] if h.get("scope") == "回算"),
                          ["sh600519", "sz000001"])
+        # 没激活的那套也能在档里加/删信号：不动现在盯盘的规则，也不动历史
+        before_rules, before_hist = self.store.rules(), len(self.store.alerts()["history"])
+        _, data = self.call("POST", "/api/strategy/rule-save",
+                            {"name": "均线战法", "rule": self.buy_rule("均线加"), "index": -1})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self.store.rules(), before_rules)              # 激活那套的规则一个没动
+        self.assertEqual(len(self.store.alerts()["history"]), before_hist)
+        _, state = self.call("GET", "/api/state")
+        blocks = {s["name"]: s for s in state["strategies"]["list"]}    # 一套一块：名字、激没激活、各套信号
+        self.assertEqual([r["name"] for r in blocks["均线战法"]["rules"]], ["均线买", "均线加"])
+        self.assertEqual((blocks["布林带战法"]["active"], blocks["均线战法"]["active"]), (True, False))
+        _, data = self.call("POST", "/api/strategy/rule-delete", {"name": "均线战法", "index": 1})
+        self.assertTrue(data["ok"], data)
+        _, state = self.call("GET", "/api/state")
+        blocks = {s["name"]: s for s in state["strategies"]["list"]}
+        self.assertEqual([r["name"] for r in blocks["均线战法"]["rules"]], ["均线买"])
+        _, data = self.call("POST", "/api/strategy/rule-save",
+                            {"name": "没有的战法", "rule": self.buy_rule("谁"), "index": -1})
+        self.assertFalse(data["ok"])
         # 删除：删激活的那套，剩下的按名字排顶上；最后一套不给删；重名不给建
         _, data = self.call("POST", "/api/strategy/delete", {"name": "布林带战法"})
         self.assertTrue(data["ok"], data)
