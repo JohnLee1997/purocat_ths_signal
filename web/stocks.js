@@ -1526,21 +1526,25 @@
       const active = !!strat.active;
       const head = el('div', { class: 'card-head' },
         el('span', { class: 'card-title', text: strat.name }),
-        active ? badge('buy', '激活中', '小猫现在按这套盯盘；自选的信号历史、盈亏、胜率都是这套的账。') : null);
+        // 头右侧的激活开关：开一个自动关掉别的；总得有一套激活，激活着的这个点了不动
+        el('button', { class: 'toggle-row' + (active ? ' is-on' : ''), type: 'button', role: 'switch',
+          'aria-checked': String(active), style: 'width:auto;flex:0 0 auto;margin:0',
+          title: active ? '这套正激活着。总得有一套激活：要换，去开别的战法的开关。'
+                        : '点一下整套激活：小猫改按它盯盘，回溯整包重算；原来激活的那套自动停。',
+          onclick: active ? null : () => act(async () => {
+            await api('strategy/switch', { name: strat.name });
+            say('已激活「' + strat.name + '」，信号历史、盈亏、胜率都按它重算了', 'ok');
+          }) }, track()));
       const rows = [
         el('div', { class: 'ths-sig',
           text: '信号：' + (strat.rules.length
             ? strat.rules.map((r) => r.name + '（' + (r.sideLabel || r.side) + '）').join('、')
             : '还没有，点下面的「新建信号」加。') }),
         el('div', { class: 'ths-item' }, stratBadge(),
-          active ? null : mini('激活', () => act(async () => {
-            await api('strategy/switch', { name: strat.name });
-            say('已激活「' + strat.name + '」，信号历史、盈亏、胜率都按它重算了', 'ok');
-          })),
           dangerButton('strategy:' + strat.name, () => api('strategy/delete', { name: strat.name }))),
         el('div', { class: 'ths-tip',
           text: active ? '激活中：小猫按这套盯盘，回溯按它算；改信号马上生效。'
-                       : '存档里改，激活后才生效；点「激活」整套换上来、回溯重算。' }),
+                       : '没激活：改在档里；开了头上的开关，整套换上来、回溯重算。' }),
       ];
       strat.rules.forEach((rule, index) => {
         const label = rule.sideLabel || rule.side;
